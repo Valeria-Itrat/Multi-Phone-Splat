@@ -1,0 +1,10 @@
+[
+  { "id": "cam-1", "name": "CAM 01", "ip": "192.168.50.101", "serial": "ZY22FT5P9Z", "enabled": true },
+  { "id": "cam-2", "name": "CAM 02", "ip": "192.168.50.102", "serial": "ZY22D6TCB4", "enabled": true },
+  { "id": "cam-3", "name": "CAM 03", "ip": "192.168.50.103", "serial": "ZY22GWLVGK", "enabled": true },
+  { "id": "cam-4", "name": "CAM 04", "ip": "192.168.50.104", "serial": "ZY22F5KW3M", "enabled": true },
+  { "id": "cam-5", "name": "CAM 05", "ip": "192.168.50.105", "serial": "ZY22G3DNSR", "enabled": true },
+  { "id": "cam-6", "name": "CAM 06", "ip": "192.168.50.106", "serial": "ZY22GV79Q4", "enabled": true },
+  { "id": "cam-7", "name": "CAM 07", "ip": "192.168.50.107", "serial": "ZY22G39ZN4", "enabled": true },
+  { "id": "cam-8", "name": "CAM 08", "ip": "192.168.50.108", "serial": "ZD2224GFNF", "enabled": true }
+]

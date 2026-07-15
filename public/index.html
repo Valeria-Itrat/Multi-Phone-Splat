@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>SPLAT//CONTROL</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/gateway.css">
+  <link rel="stylesheet" href="/controls.css">
+  <link rel="stylesheet" href="/viewer.css">
+</head>
+<body>
+  <div class="grid-bg"></div>
+  <header>
+    <div class="brand"><span class="brandmark">S//</span><div><strong>SPLAT<span>//</span>CONTROL</strong><small>MULTI-CAMERA VOLUMETRIC SYSTEM</small></div></div>
+    <div class="sys"><i></i> SYSTEM ONLINE <span id="clock">00:00:00</span></div>
+  </header>
+  <main>
+    <section class="hero"><div><p class="eyebrow">CAMERASCOPE ARRAY / 4D RECONSTRUCTION</p><h1>Phase-aligned capture</h1><p class="lead">Schedule every selected phone against one shared sensor-time anchor, transfer exact reported frames, and reconstruct the sequence.</p></div><div class="array-count"><strong id="selectedCount">8</strong><span>PHONES SELECTED</span></div></section>
+    <nav>
+      <button class="tab active" data-tab="capture">01 / CAPTURE ARRAY</button>
+      <button class="tab" data-tab="syncReview">02 / SYNC REVIEW</button>
+      <button class="tab" data-tab="process">03 / PIPELINE</button>
+      <button class="tab" data-tab="playback">04 / 4D PLAYBACK</button>
+      <button class="ghost" id="settingsBtn">CONFIG</button>
+    </nav>
+
+    <section id="capture" class="view active">
+      <div class="section-head"><div><span>LIVE ARRAY</span><h2>Camera preview</h2></div><div class="preview-status"><button class="gateway-btn" id="gatewayBtn">START PREVIEW GATEWAY</button><div class="legend"><i></i><span id="onlineCount">8 cameras configured</span></div></div></div>
+      <div id="cameraGrid" class="camera-grid"></div>
+
+      <div class="sequence-config">
+        <label>SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
+        <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
+        <label>JPEG QUALITY<input id="jpegQualityInput" type="number" min="1" max="100" value="90"></label>
+        <label>CAPTURE INTERVAL<strong id="intervalDisplay">AUTO / MEASURED</strong></label>
+        <label class="toggle-label"><input id="alignBeforeCapture" type="checkbox" checked><span>ALIGN BEFORE CAPTURE</span></label>
+        <label class="toggle-label"><input id="wakeBeforeCapture" type="checkbox"><span>WAKE / RELAUNCH FIRST</span></label>
+      </div>
+
+      <div class="control-deck">
+        <div class="params">
+          <label>CAMERA<div><select id="cameraFacing"><option value="rear">REAR</option><option value="front">FRONT</option></select></div></label>
+          <label>FORMAT<div><select id="captureKind"><option value="yuv-jpeg">SYNC JPG SEQUENCE</option></select></div></label>
+          <label>EXPOSURE TIME<div><button data-step="exposureMs" data-dir="-1">-</button><strong id="exposureMs">8.0</strong><span>ms</span><button data-step="exposureMs" data-dir="1">+</button></div></label>
+          <label>ISO<div><button data-step="iso" data-dir="-1">-</button><strong id="iso">100</strong><button data-step="iso" data-dir="1">+</button></div></label>
+          <label>FRAME RATE<div><button data-step="frameRate" data-dir="-1">-</button><strong id="frameRate">30</strong><span>fps</span><button data-step="frameRate" data-dir="1">+</button></div></label>
+        </div>
+        <div class="actions">
+          <button class="wake" id="wakeBtn">WAKE + RESTART APPS</button>
+          <button class="sync" id="applyBtn">APPLY CONFIG</button>
+          <button class="sync" id="syncBtn">SYNC ARRAY</button>
+          <button class="capture" id="captureBtn"><span class="rec"></span>START PHASE CAPTURE</button>
+          <button class="transfer" id="transferBtn">TRANSFER FILES</button>
+          <button class="compute" id="computeBtn">COMPUTE SPLATS</button>
+          <button class="stop" id="stopBtn" disabled>STOP</button>
+        </div>
+      </div>
+
+      <div class="capture-status">
+        <div class="status-top"><div><span>CAPTURE STATUS</span><strong id="capturePhase">Ready</strong></div><div class="status-time"><span>ELAPSED</span><strong id="captureElapsed">00:00.0</strong></div><div class="status-time"><span>SAVED / DROPPED</span><strong id="sequenceCounts">- / -</strong></div><div class="status-time splat-count"><span>SPLATTED FRAMES</span><strong id="splatCounts">- / -</strong></div><span id="captureJobState">IDLE</span></div>
+        <div class="status-track"><i id="captureProgress"></i></div>
+        <pre id="captureLogs">Ready for configuration or synchronization.</pre>
+      </div>
+
+      <section class="capture-metrics" id="captureMetrics" hidden>
+        <div class="metrics-summary">
+          <div><span>INTERVAL</span><strong id="metricInterval">-</strong></div>
+          <div><span>MEDIAN SPAN</span><strong id="metricMedian">-</strong></div>
+          <div><span>P95 SPAN</span><strong id="metricP95">-</strong></div>
+          <div><span>MAX SPAN</span><strong id="metricMax">-</strong></div>
+        </div>
+        <div class="phone-metrics-head"><span>PHONE</span><span>SAVED</span><span>DROPPED</span><span>OBSERVED INTERVAL</span><span>STATUS</span></div>
+        <div id="phoneMetrics"></div>
+        <p>Software timestamp alignment from Camera2 SENSOR_TIMESTAMP in the CameraScope leader domain.</p>
+      </section>
+    </section>
+
+    <section id="syncReview" class="view">
+      <div class="section-head"><div><span>TRANSFERRED FRAME DATA</span><h2>Visual sync review</h2></div><button class="ghost review-refresh" id="refreshReview">REFRESH FRAMES</button></div>
+      <div class="review-toolbar"><button id="reviewPrev">PREVIOUS</button><div class="review-position"><strong id="reviewPosition">NO FRAMES</strong><span id="reviewSession">Transfer a capture to begin review</span></div><div class="review-metric"><span>GROUP LEADER NS</span><strong id="reviewLeader">-</strong></div><div class="review-metric"><span>DEVICE SPREAD</span><strong id="reviewSpread">-</strong></div><button id="reviewNext">NEXT</button></div>
+      <input class="review-scrubber" type="range" id="reviewScrubber" min="0" max="0" value="0" aria-label="Synchronized frame index">
+      <div class="sync-review-grid" id="syncReviewGrid"><div class="review-empty">No synchronized frame folders found yet.</div></div>
+    </section>
+
+    <section id="process" class="view"><div class="section-head"><div><span>WORKFLOW</span><h2>Capture and reconstruction pipeline</h2></div><button class="capture compact" id="fullRunBtn">RUN FULL PIPELINE</button></div><div class="pipeline" id="pipeline"></div><div class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span id="jobState">IDLE</span></div><pre id="logs">Ready for capture workflow.</pre></div></section>
+
+    <section id="playback" class="view"><div class="section-head"><div><span>VOLUMETRIC OUTPUT</span><h2>4D Gaussian playback</h2></div><div class="playback-tools"><label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label><button id="refreshSplats" title="Discover new splat sessions">REFRESH</button><div class="legend"><i></i><span id="frameCount">0 splat frames ready</span></div></div></div><div class="player"><canvas id="splatCanvas"></canvas><div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div><div class="viewer-empty" id="viewerEmpty">SELECT OR GENERATE A SPLAT SESSION</div><div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM</div></div><div class="timeline"><button id="playBtn">PLAY</button><span id="currentTime">00:00.000</span><input type="range" id="timeline" min="0" max="0" value="0" aria-label="Splat frame index"><span id="totalTime">00:00.000</span><button id="resetViewBtn" title="Reset view">RESET</button></div></section>
+  </main>
+
+  <dialog id="settings"><form method="dialog"><div class="modal-head"><div><span>ARRAY CONFIGURATION</span><h2>System settings</h2></div><button value="cancel">X</button></div><label>PC IP ADDRESS<input id="pcIp" placeholder="192.168.50.10"></label><label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label><label>CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label><label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label><label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label><div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div><div id="phoneSettings"></div><button type="button" class="capture" id="saveSettings">SAVE CONFIGURATION</button></form></dialog>
+  <div id="toast"></div>
+  <script src="/splat-viewer.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

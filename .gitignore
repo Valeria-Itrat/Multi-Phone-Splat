@@ -1,0 +1,7 @@
+captures/
+workspace/
+.camerascope/
+node_modules/
+.env
+npm-debug.log*
+*.log

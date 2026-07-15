@@ -1,0 +1,381 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const { promisify } = require('util');
+const dgram = require('dgram');
+const { CAPTURE_STAGES, CameraScopeCaptureService, selectedPhones } = require('./lib/camerascope-capture');
+
+const ROOT = __dirname;
+const PUBLIC = path.join(ROOT, 'public');
+const CONFIG = path.join(ROOT, '.camerascope', 'webapp-config.json');
+const PORT = Number(process.env.PORT || 4173);
+const PHONE_INVENTORY = [
+  ['192.168.50.101', 'ZY22FT5P9Z'],
+  ['192.168.50.102', 'ZY22D6TCB4'],
+  ['192.168.50.103', 'ZY22GWLVGK'],
+  ['192.168.50.104', 'ZY22F5KW3M'],
+  ['192.168.50.105', 'ZY22G3DNSR'],
+  ['192.168.50.106', 'ZY22GV79Q4'],
+  ['192.168.50.107', 'ZY22G39ZN4'],
+  ['192.168.50.108', 'ZD2224GFNF']
+];
+const DEFAULTS = {
+  phones: PHONE_INVENTORY.map(([ip, serial], i) => ({ id: `cam-${i + 1}`, name: `CAM ${String(i + 1).padStart(2,'0')}`, ip, serial, enabled: true, previewUrl: '' })),
+  iso: 100, exposureMs: 8, frameRate: 30, duration: 5, cameraFacing: 'rear', captureKind: 'yuv-jpeg', jpegQuality: 90,
+  frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, intervalMode: 'auto', syncSamples: 30,
+  wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
+  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat'
+};
+let config = loadConfig();
+let job;
+let gateway = null;
+let gatewayLogs = [];
+const MTX_DIR = path.join(ROOT, 'tools', 'mediamtx');
+const MTX_EXE = path.join(MTX_DIR, 'mediamtx.exe');
+const MTX_CONFIG = path.join(ROOT, '.camerascope', 'mediamtx.generated.yml');
+const VIDEO_PORT_BASE = 5004;
+const META_PORT_BASE = 6004;
+const execFileAsync = promisify(execFile);
+const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
+
+function routeFor(index) {
+  return { name: `cam-${index + 1}`, videoPort: VIDEO_PORT_BASE + index * 2, metadataPort: META_PORT_BASE + index * 2, webrtcUrl: `http://127.0.0.1:8889/cam-${index + 1}?controls=false&muted=true&autoplay=true&playsInline=true` };
+}
+function gatewayConfig() {
+  const paths = config.phones.map((_, i) => {
+    const r = routeFor(i);
+    return `  ${r.name}:\n    source: udp+rtp://0.0.0.0:${r.videoPort}\n    rtpSDP: |\n      v=0\n      o=- 0 0 IN IP4 127.0.0.1\n      s=CameraScope ${r.name}\n      c=IN IP4 0.0.0.0\n      t=0 0\n      m=video ${r.videoPort} RTP/AVP 96\n      a=rtpmap:96 H264/90000\n      a=fmtp:96 packetization-mode=1\n`;
+  }).join('');
+  return `logLevel: info\napi: true\napiAddress: 127.0.0.1:9997\nrtsp: false\nrtmp: false\nhls: false\nsrt: false\nplayback: false\nwebrtc: true\nwebrtcAddress: :8889\nwebrtcAllowOrigins: ['*']\nwebrtcLocalUDPAddress: :8189\nwebrtcLocalTCPAddress: :8189\npaths:\n${paths}`;
+}
+function startGateway() {
+  if (gateway) return;
+  if (!fs.existsSync(MTX_EXE)) throw new Error('Local MediaMTX runtime is missing');
+  fs.mkdirSync(path.dirname(MTX_CONFIG), { recursive: true });
+  fs.writeFileSync(MTX_CONFIG, gatewayConfig());
+  gatewayLogs = [];
+  gateway = spawn(MTX_EXE, [MTX_CONFIG], { cwd: MTX_DIR, windowsHide: true });
+  const log = d => { gatewayLogs.push(...String(d).trim().split(/\r?\n/)); gatewayLogs = gatewayLogs.slice(-80); };
+  gateway.stdout.on('data', log); gateway.stderr.on('data', log);
+  gateway.on('close', () => { gateway = null; });
+}
+function stopGateway() { if (gateway) gateway.kill(); gateway = null; }
+function configurePhones() {
+  const socket = dgram.createSocket('udp4');
+  const results = config.phones.map((phone, i) => {
+    const r = routeFor(i);
+    const payload = Buffer.from(JSON.stringify({ cmd:'setUdp', host:config.pcIp, videoPort:r.videoPort, metadataPort:r.metadataPort, streamEnabled:true }));
+    socket.send(payload, 5010, phone.ip);
+    return { ...r, ip:phone.ip };
+  });
+  setTimeout(() => socket.close(), 500);
+  return results;
+}
+async function adb(args, timeout = 10000) {
+  const { stdout } = await execFileAsync('adb', args, { timeout, windowsHide:true });
+  return stdout;
+}
+async function relaunchPhones() {
+  const list = await adb(['devices']);
+  const serials = list.split(/\r?\n/).filter(x => /\tdevice$/.test(x)).map(x => x.split('\t')[0]);
+  const discovered = await Promise.all(serials.map(async serial => {
+    const address = await adb(['-s',serial,'shell','ip','-f','inet','addr','show','wlan0']);
+    return { serial, ip:(address.match(/inet\s+([0-9.]+)/) || [])[1] };
+  }));
+  const activePhones = selectedPhones(config);
+  const wanted = new Set(activePhones.map(p => p.ip));
+  const devices = discovered.filter(d => wanted.has(d.ip));
+  const results = await Promise.all(devices.map(async device => {
+    try {
+      await adb(['-s',device.serial,'shell','input','keyevent','KEYCODE_WAKEUP']);
+      await adb(['-s',device.serial,'shell','wm','dismiss-keyguard']);
+      await adb(['-s',device.serial,'shell','input','keyevent','82']);
+      await adb(['-s',device.serial,'shell','am','force-stop','com.explab.camera']);
+      await adb(['-s',device.serial,'shell','am','start','-W','-a','android.intent.action.MAIN','-c','android.intent.category.LAUNCHER','-n','com.explab.camera/.MainActivity'], 15000);
+      return { ...device, ok:true };
+    } catch (e) { return { ...device, ok:false, error:e.message }; }
+  }));
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  // Android devices do not all expose the UDP command listener at the same
+  // instant after an app relaunch. Repeat the idempotent route command so a
+  // slower phone cannot remain on CameraScope's built-in default host.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    configurePhones();
+    await new Promise(resolve => setTimeout(resolve, 750));
+  }
+  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+  await Promise.all(results.filter(x=>x.ok).map(async device => {
+    try { await execFileAsync(config.pythonExecutable || 'python',[cameraScopeCli(),'--host',device.ip,'--timeout','2','set','--camera',cameraId,'--stream','--capture'],{timeout:10000,windowsHide:true}); }
+    catch (e) { device.ok=false; device.error='App relaunched but camera configuration timed out'; }
+  }));
+  return { requested:activePhones.length, connected:devices.length, ok:results.filter(x=>x.ok).length, cameraFacing:config.cameraFacing, results };
+}
+async function applyCameraFacing(facing) {
+  config.cameraFacing = facing === 'front' ? 'front' : 'rear'; saveConfig(config);
+  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+  const results = await Promise.all(selectedPhones(config).map(async phone => {
+    try { await execFileAsync(config.pythonExecutable || 'python',[cameraScopeCli(),'--host',phone.ip,'--timeout','3','set','--camera',cameraId,'--stream','--capture'],{timeout:10000,windowsHide:true}); return {ip:phone.ip,ok:true}; }
+    catch(e) { return {ip:phone.ip,ok:false,error:'Camera command timed out'}; }
+  }));
+  return { facing:config.cameraFacing, cameraId, ok:results.filter(x=>x.ok).length, results };
+}
+async function gatewayState() {
+  let paths = [];
+  if (gateway) {
+    try { const response = await fetch('http://127.0.0.1:9997/v3/paths/list'); paths = (await response.json()).items || []; } catch {}
+  }
+  return {
+    running: !!gateway,
+    routes: config.phones.map((p,i) => {
+      const route = routeFor(i), state = paths.find(x => x.name === route.name);
+      return { ...route, ip:p.ip, ready:!!state?.ready, inboundBytes:state?.inboundBytes || state?.bytesReceived || 0 };
+    }),
+    logs: gatewayLogs.slice(-20)
+  };
+}
+
+function loadConfig() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
+    const savedByIp = new Map((Array.isArray(saved.phones) ? saved.phones : []).map(phone => [phone.ip, phone]));
+    const phones = DEFAULTS.phones.map(phone => ({ ...phone, ...(savedByIp.get(phone.ip) || {}) }));
+    for (const phone of Array.isArray(saved.phones) ? saved.phones : []) {
+      if (!phones.some(item => item.ip === phone.ip)) phones.push({ ...phone, enabled: phone.enabled !== false });
+    }
+    return { ...DEFAULTS, ...saved, phones };
+  } catch { return { ...DEFAULTS, phones: DEFAULTS.phones.map(phone => ({ ...phone })) }; }
+}
+function saveConfig(next) {
+  config = { ...config, ...next };
+  fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
+  fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+}
+function json(res, code, data) {
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(data));
+}
+function body(req) {
+  return new Promise((resolve, reject) => { let b=''; req.on('data', d => { b += d; if (b.length > 1e6) reject(new Error('Request too large')); }); req.on('end', () => { try { resolve(b ? JSON.parse(b) : {}); } catch(e) { reject(e); } }); });
+}
+function addLog(line) {
+  const clean = String(line).replace(/\x1b\[[0-9;]*m/g, '').trim();
+  if (!clean) return;
+  job.logs.push({ time: new Date().toISOString(), text: clean });
+  job.logs = job.logs.slice(-250);
+}
+
+const STAGE_LABELS = {
+  preflight: 'Preflight', clock_sync: 'Clock sync', phase_alignment: 'Phase alignment', capture: 'Capture',
+  processing: 'Processing', transfer: 'Transfer', reconstruct: 'Reconstruct', complete: 'Complete'
+};
+
+job = createJob();
+
+function latestStoredCapture() {
+  try {
+    const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+    const pointer = path.join(outputRoot, 'latest-frames.txt');
+    if (!fs.existsSync(pointer)) return null;
+    const sessionDir = path.resolve(fs.readFileSync(pointer, 'utf8').trim());
+    const manifestPath = path.join(sessionDir, 'frame-manifest.json');
+    if (!isWithin(path.join(outputRoot, 'frames'), sessionDir) || !fs.existsSync(manifestPath)) return null;
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+    return { session:manifest.session || path.basename(sessionDir), metrics:manifest.metrics || null, intervalNs:manifest.intervalNs ?? null, intervalSource:manifest.intervalSource ?? null };
+  } catch { return null; }
+}
+
+function createJob(mode = null) {
+  const phoneCount = selectedPhones(config || DEFAULTS).length;
+  const frameCount = Number(config?.frameCount || DEFAULTS.frameCount);
+  const captureMode = mode === 'capture' || mode === 'full';
+  const stored = mode ? null : latestStoredCapture();
+  return {
+    state: mode ? 'running' : 'idle', mode, phase: mode ? 'Initializing workflow' : stored ? 'Last capture ready' : 'Ready', progress: mode ? 2 : 0,
+    logs: [], startedAt: mode ? new Date().toISOString() : null, completedAt: null, captureStartedAt: null,
+    captureDurationSec: frameCount / Number(config?.frameRate || 30),
+    sequenceSaved: captureMode ? 0 : stored?.metrics?.savedFrames ?? null,
+    sequenceDropped: captureMode ? 0 : stored?.metrics?.droppedFrames ?? null,
+    sequenceExpected: captureMode ? frameCount * phoneCount : stored?.metrics?.expectedFrames ?? null,
+    authoritativeIntervalNs: stored?.intervalNs ?? null, intervalSource: stored?.intervalSource ?? null,
+    session: stored?.session ?? null, exitCode: null,
+    workflow: CAPTURE_STAGES.map(id => ({ id, label: STAGE_LABELS[id], status: 'pending' })),
+    captureMetrics: stored?.metrics ?? null, transfer: null, preflight: null, failure: null
+  };
+}
+
+function setJobStage(id, phase, progress) {
+  job.workflow = job.workflow.map(item => {
+    if (id === 'complete') {
+      if (item.id === 'complete') return { ...item, status: 'complete' };
+      if (item.status === 'running') return { ...item, status: 'complete' };
+      return item.status === 'pending' ? { ...item, status: 'skipped' } : item;
+    }
+    if (item.id === id) return { ...item, status: 'running' };
+    if (item.status === 'running') return { ...item, status: 'complete' };
+    return item;
+  });
+  Object.assign(job, { phase, progress });
+}
+
+const captureService = new CameraScopeCaptureService({
+  root: ROOT,
+  getConfig: () => config,
+  log: addLog,
+  update: patch => {
+    Object.assign(job, patch);
+    if (patch.authoritativeIntervalNs && job.captureMetrics?.frameCount) {
+      job.captureDurationSec = Number(patch.authoritativeIntervalNs) * job.captureMetrics.frameCount / 1e9;
+    }
+  },
+  stage: setJobStage
+});
+
+function runWorkflow(mode) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  job = createJob(mode);
+  captureService.run(mode).then(() => {
+    if (job.state !== 'running') return;
+    setJobStage('complete', job.phase === 'Initializing workflow' ? 'Complete' : job.phase, 100);
+    Object.assign(job, { state: 'complete', phase: job.phase.includes('complete') || job.phase.includes('Complete') ? job.phase : 'Complete', progress: 100, completedAt: new Date().toISOString(), exitCode: 0 });
+  }).catch(error => {
+    job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: error.message === 'Workflow cancelled' ? 'Workflow cancelled' : 'Workflow failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+}
+function splatFrames() {
+  const root = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  if (!root.startsWith(ROOT) || !fs.existsSync(root)) return [];
+  const out = [];
+  function walk(dir) { for (const ent of fs.readdirSync(dir, { withFileTypes:true })) { const p=path.join(dir,ent.name); if(ent.isDirectory()) walk(p); else if(/\.(ply|splat|ksplat|glb)$/i.test(ent.name)) out.push(path.relative(root,p).replaceAll('\\','/')); } }
+  walk(root); return out.slice(0, 2000);
+}
+function latestSplatProgress() {
+  const sync = latestSyncFrames();
+  if (!sync.session || !sync.frames.length) return { session:sync.session, completed:0, total:sync.frames.length, percent:0 };
+  const splatSessionRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats', sync.session);
+  const completed = sync.frames.reduce((count, frame) => {
+    const output = path.resolve(splatSessionRoot, frame.folder, 'gs_ply', '0000.ply');
+    return count + (isWithin(splatSessionRoot, output) && fs.existsSync(output) ? 1 : 0);
+  }, 0);
+  return { session:sync.session, completed, total:sync.frames.length, percent:sync.frames.length ? completed / sync.frames.length * 100 : 0 };
+}
+function playbackManifest(session) {
+  const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+  const framesRoot = path.join(outputRoot, 'frames');
+  const manifestPath = path.resolve(framesRoot, session, 'frame-manifest.json');
+  if (!isWithin(framesRoot, manifestPath) || !fs.existsSync(manifestPath)) return null;
+  return JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+}
+function playbackSessions() {
+  const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  if (!fs.existsSync(splatsRoot)) return { defaultSession:null, sessions:[] };
+  const sessions = fs.readdirSync(splatsRoot, { withFileTypes:true }).filter(ent => ent.isDirectory()).map(ent => {
+    const sessionRoot = path.resolve(splatsRoot, ent.name);
+    if (!isWithin(splatsRoot, sessionRoot)) return null;
+    const manifest = playbackManifest(ent.name);
+    const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
+    const available = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(frame => frame.isDirectory() && fs.existsSync(path.join(sessionRoot, frame.name, 'scene.glb'))).length;
+    if (!available) return null;
+    const stat = fs.statSync(sessionRoot);
+    const createdAt = manifest?.createdAt || stat.mtime.toISOString();
+    return { session:ent.name, createdAt, available, total:manifestFrames.length || available, modifiedAt:stat.mtime.toISOString() };
+  }).filter(Boolean).sort((a,b) => new Date(b.modifiedAt) - new Date(a.modifiedAt));
+  return { defaultSession:sessions[0]?.session || null, sessions };
+}
+function playbackFrames(requestedSession) {
+  const availableSessions = playbackSessions();
+  const session = requestedSession || availableSessions.defaultSession;
+  if (!session || !availableSessions.sessions.some(item => item.session === session)) return { session:null, total:0, frames:[], message:'No completed GLB splat sessions were found.' };
+  const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  const sessionRoot = path.resolve(splatsRoot, session);
+  if (!isWithin(splatsRoot, sessionRoot)) throw new Error('Invalid splat session');
+  const manifest = playbackManifest(session);
+  const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
+  const manifestByFolder = new Map(manifestFrames.map((frame,index) => [frame.folder, { ...frame, index }]));
+  const folders = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(ent => ent.isDirectory() && fs.existsSync(path.join(sessionRoot, ent.name, 'scene.glb'))).map(ent => ent.name);
+  folders.sort((a,b) => (manifestByFolder.get(a)?.index ?? Number.MAX_SAFE_INTEGER) - (manifestByFolder.get(b)?.index ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b));
+  const frames = folders.map((folder, availableIndex) => {
+    const target = path.join(sessionRoot, folder, 'scene.glb');
+    const source = manifestByFolder.get(folder);
+    const query = new URLSearchParams({ session, frame:folder, file:'scene.glb', v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
+    return { index:source?.index ?? availableIndex, folder, groupedLeaderNs:source?.groupedLeaderNs ?? null, url:`/api/splat-file?${query}` };
+  });
+  return { session, createdAt:manifest?.createdAt || null, total:manifestFrames.length || frames.length, frames };
+}
+function isWithin(root, target) {
+  const relative = path.relative(root, target);
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+}
+function latestSyncFrames() {
+  const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+  const framesRoot = path.join(outputRoot, 'frames');
+  const pointer = path.join(outputRoot, 'latest-frames.txt');
+  if (!fs.existsSync(pointer)) return { session:null, frames:[], message:'Transfer a capture to create synchronized frame data.' };
+  const sessionDir = path.resolve(fs.readFileSync(pointer, 'utf8').trim());
+  const manifestPath = path.join(sessionDir, 'frame-manifest.json');
+  if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return { session:null, frames:[], message:'The latest frame manifest is unavailable.' };
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
+  const session = path.basename(sessionDir);
+  const frames = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).map(frame => {
+    const frameDir = path.resolve(sessionDir, frame.folder);
+    if (!isWithin(sessionDir, frameDir)) return null;
+    const files = (Array.isArray(frame.files) ? frame.files : frame.files ? [frame.files] : []).map(file => {
+      const ext = path.extname(file.file || '').toLowerCase();
+      const viewable = ['.jpg','.jpeg','.png','.webp'].includes(ext);
+      const query = new URLSearchParams({ session, frame:frame.folder, file:file.file }).toString();
+      return { ...file, viewable, url:viewable ? `/api/frame-file?${query}` : null };
+    });
+    const leaders = files.filter(f => f.actualLeaderNs != null).map(f => Number(f.actualLeaderNs)).filter(Number.isFinite);
+    const spreadNs = leaders.length ? Math.max(...leaders) - Math.min(...leaders) : 0;
+    return { ...frame, files, spreadNs };
+  }).filter(Boolean);
+  return { session, createdAt:manifest.createdAt, intervalNs:manifest.intervalNs ?? null, intervalSource:manifest.intervalSource ?? null, metrics:manifest.metrics ?? null, frames };
+}
+function serveFrameFile(url, res) {
+  const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+  const framesRoot = path.join(outputRoot, 'frames');
+  const target = path.resolve(framesRoot, url.searchParams.get('session') || '', url.searchParams.get('frame') || '', url.searchParams.get('file') || '');
+  const ext = path.extname(target).toLowerCase();
+  if (!isWithin(framesRoot, target) || !['.jpg','.jpeg','.png','.webp'].includes(ext) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'Frame image not found'});
+  res.writeHead(200, {'Content-Type':types[ext] || 'application/octet-stream','Cache-Control':'private, max-age=300'});
+  fs.createReadStream(target).pipe(res);
+}
+function serveSplatFile(url, res) {
+  const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  const target = path.resolve(splatsRoot, url.searchParams.get('session') || '', url.searchParams.get('frame') || '', url.searchParams.get('file') || '');
+  const ext = path.extname(target).toLowerCase();
+  if (!isWithin(splatsRoot, target) || ext !== '.glb' || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'Splat scene not found'});
+  const stat = fs.statSync(target);
+  res.writeHead(200, {'Content-Type':'model/gltf-binary','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
+  fs.createReadStream(target).pipe(res);
+}
+const types = { '.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp' };
+const server = http.createServer(async (req,res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    if (url.pathname === '/api/config' && req.method === 'GET') return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))});
+    if (url.pathname === '/api/config' && req.method === 'PUT') { saveConfig(await body(req)); stopGateway(); startGateway(); return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))}); }
+    if (url.pathname === '/api/gateway' && req.method === 'GET') return json(res,200,await gatewayState());
+    if (url.pathname === '/api/gateway/start' && req.method === 'POST') { startGateway(); return json(res,200,{running:true,routes:configurePhones()}); }
+    if (url.pathname === '/api/gateway/stop' && req.method === 'POST') { stopGateway(); return json(res,200,{running:false}); }
+    if (url.pathname === '/api/phones/relaunch' && req.method === 'POST') return json(res,200,await relaunchPhones());
+    if (url.pathname === '/api/phones/camera' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyCameraFacing(b.facing)); }
+    if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
+    if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
+    if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }
+    if (url.pathname === '/api/splats') return json(res,200,{frames:splatFrames(),progress:latestSplatProgress()});
+    if (url.pathname === '/api/playback-sessions' && req.method === 'GET') return json(res,200,playbackSessions());
+    if (url.pathname === '/api/playback-frames' && req.method === 'GET') return json(res,200,playbackFrames(url.searchParams.get('session')));
+    if (url.pathname === '/api/sync-frames' && req.method === 'GET') return json(res,200,latestSyncFrames());
+    if (url.pathname === '/api/frame-file' && req.method === 'GET') return serveFrameFile(url,res);
+    if (url.pathname === '/api/splat-file' && req.method === 'GET') return serveSplatFile(url,res);
+    let file = url.pathname === '/' ? path.join(PUBLIC,'index.html') : path.join(PUBLIC, decodeURIComponent(url.pathname));
+    if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return json(res,404,{error:'Not found'});
+    res.writeHead(200, {'Content-Type':types[path.extname(file)] || 'application/octet-stream'}); fs.createReadStream(file).pipe(res);
+  } catch(e) { json(res,400,{error:e.message}); }
+});
+server.listen(PORT, '127.0.0.1', () => console.log(`SPLAT//CONTROL running at http://127.0.0.1:${PORT}`));
+try { startGateway(); } catch (e) { console.error(`Preview gateway unavailable: ${e.message}`); }
+process.on('exit', stopGateway);

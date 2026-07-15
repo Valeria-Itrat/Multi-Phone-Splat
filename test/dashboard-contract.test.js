@@ -1,0 +1,43 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const workflow = fs.readFileSync(path.join(root, 'scripts', 'multi_phone_splat_workflow.ps1'), 'utf8');
+const backend = fs.readFileSync(path.join(root, 'lib', 'camerascope-capture.js'), 'utf8');
+
+test('dashboard exposes required phase capture controls', () => {
+  for (const id of ['sessionPrefix', 'frameCountInput', 'jpegQualityInput', 'alignBeforeCapture', 'intervalDisplay', 'wakeBeforeCapture']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /data-phone-select/);
+});
+
+test('dashboard renders CameraScope timing and per-phone metrics', () => {
+  for (const id of ['metricInterval', 'metricMedian', 'metricP95', 'metricMax', 'phoneMetrics']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /captureMetrics/);
+  assert.match(app, /observedIntervalNs/);
+  assert.match(app, /crossPhoneSpan/);
+});
+
+test('dashboard workflow includes all capture lifecycle states', () => {
+  for (const state of ['preflight', 'clock_sync', 'phase_alignment', 'capture', 'processing', 'transfer', 'complete']) {
+    assert.match(app, new RegExp(state));
+  }
+  assert.match(html, /id="stopBtn"/);
+});
+
+test('PowerShell and dashboard capture paths use CameraScope alignment with automatic interval', () => {
+  const captureArgsLine = workflow.split(/\r?\n/).find(line => line.includes('$captureArgs = @("capture-sequence"'));
+  assert.ok(captureArgsLine);
+  assert.match(captureArgsLine, /--align-first/);
+  assert.doesNotMatch(captureArgsLine, /--interval-ms/);
+  assert.match(workflow, /transfer_sequence_report\.js/);
+  assert.match(backend, /'--no-stream'/);
+  assert.match(backend, /frame\.file/);
+});
