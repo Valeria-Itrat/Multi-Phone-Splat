@@ -10,6 +10,7 @@ const {
   completeSession,
   createSession,
   loadLatestSession,
+  markSessionArmed,
   recordPose,
   validateCharucoConfig
 } = require('../lib/charuco-calibration');
@@ -26,7 +27,7 @@ test('default ChArUco profile matches the physical EXP LAB board', () => {
     squareLengthM: 0.067,
     markerLengthM: 0.05,
     dictionaryName: 'DICT_4X4_50',
-    framesPerPose: 5,
+    framesPerPose: 1,
     referenceCameraId: 'cam-1'
   });
   assert.throws(() => validateCharucoConfig({ markerLengthM: 0.067 }), /smaller than squareLengthM/);
@@ -48,14 +49,19 @@ test('capture sessions preserve board geometry, stable camera IDs, and poses', t
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const created = createSession(root, 'captures', DEFAULT_CHARUCO, phones);
-  assert.equal(created.status, 'collecting');
+  assert.equal(created.status, 'arming');
   assert.deepEqual(created.cameras.map(camera => camera.id), ['cam-1', 'cam-8']);
 
-  const captured = recordPose(root, 'captures', { status: 'captured', imageCount: 10, frameSessionId: 'pose-001' });
+  const armed = markSessionArmed(root, 'captures');
+  assert.equal(armed.status, 'collecting');
+  assert.ok(armed.armedAt);
+
+  const captured = recordPose(root, 'captures', { status: 'saved_on_phones', imageCount: 2, frameSessionId: 'pose-001' });
   assert.equal(captured.poses.length, 1);
   assert.equal(captured.poses[0].index, 1);
 
   const completed = completeSession(root, 'captures');
   assert.equal(completed.status, 'captured');
+  assert.equal(completed.poses[0].status, 'transferred');
   assert.equal(loadLatestSession(root, 'captures').poses[0].frameSessionId, 'pose-001');
 });

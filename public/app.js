@@ -12,6 +12,27 @@ let playbackTimer = 0;
 let playbackLoaded = false;
 let colorFleet = { phones: [], mixedFields: [], total: 0, online: 0, failed: 0 };
 let charucoData = { configured: {}, session: null, phones: [] };
+let midiAccess = null;
+let midiInput = null;
+let midiLearnAction = null;
+let midiLastTrigger = { key: null, at: 0 };
+
+const MIDI_STORAGE_KEY = 'synced-splat-midi-mappings-v1';
+const MIDI_ACTIONS = [
+  ['tab_devices', '01 Devices'],
+  ['tab_calibSync', '02 Calib / Sync'],
+  ['tab_capture', '03 Capture'],
+  ['tab_transfer', '04 Transfer'],
+  ['tab_frameReview', '05 Frame Review'],
+  ['tab_splatGen', '06 Splat Gen'],
+  ['tab_splatReview', '07 Splat Review'],
+  ['charuco_new', 'New ChArUco session'],
+  ['charuco_capture', 'Capture ChArUco pose'],
+  ['charuco_finish', 'Finish + transfer session'],
+  ['charuco_cancel', 'Cancel ChArUco session'],
+  ['workflow_stop', 'Stop active workflow']
+];
+let midiMappings = loadMidiMappings();
 
 const DEFAULT_COLOR_PROCESSING = {
   awbMode: 'OFF',
@@ -48,6 +69,120 @@ function toast(text) {
   element.textContent = text;
   element.classList.add('show');
   setTimeout(() => element.classList.remove('show'), 3200);
+}
+
+function loadMidiMappings() {
+  try { return JSON.parse(localStorage.getItem(MIDI_STORAGE_KEY) || '{}'); }
+  catch { return {}; }
+}
+
+function saveMidiMappings() {
+  localStorage.setItem(MIDI_STORAGE_KEY, JSON.stringify(midiMappings));
+}
+
+function midiMessageKey(data) {
+  const command = data[0] & 0xf0;
+  const channel = data[0] & 0x0f;
+  if (command !== 0x90 && command !== 0xb0) return null;
+  if (Number(data[2]) === 0) return null;
+  return `${command.toString(16)}:${channel}:${Number(data[1])}`;
+}
+
+function formatMidiKey(key) {
+  if (!key) return 'UNASSIGNED';
+  const [command, channel, control] = key.split(':');
+  return `${command === '90' ? 'NOTE' : 'CC'} / CH ${Number(channel) + 1} / ${control}`;
+}
+
+function renderMidiMappings() {
+  $('#midiMappingList').innerHTML = MIDI_ACTIONS.map(([id, label]) => `
+    <div class="midi-mapping-row ${midiLearnAction === id ? 'learning' : ''}">
+      <strong>${esc(label)}</strong>
+      <code>${esc(formatMidiKey(midiMappings[id]))}</code>
+      <button type="button" data-midi-learn="${id}">${midiLearnAction === id ? 'PRESS APC BUTTON' : 'MIDI LEARN'}</button>
+    </div>
+  `).join('');
+  $$('[data-midi-learn]').forEach(button => {
+    button.onclick = () => {
+      midiLearnAction = button.dataset.midiLearn;
+      renderMidiMappings();
+      $('#midiEventMonitor').textContent = `LEARNING / ${MIDI_ACTIONS.find(([id]) => id === midiLearnAction)?.[1] || midiLearnAction}`;
+    };
+  });
+}
+
+function renderMidiInputs() {
+  const select = $('#midiInput');
+  const inputs = midiAccess ? [...midiAccess.inputs.values()] : [];
+  select.innerHTML = inputs.length
+    ? inputs.map(input => `<option value="${esc(input.id)}">${esc(input.name || input.manufacturer || input.id)}</option>`).join('')
+    : '<option value="">NO DEVICE</option>';
+  if (midiInput && inputs.some(input => input.id === midiInput.id)) select.value = midiInput.id;
+  $('#midiStatus').textContent = midiInput ? `CONNECTED / ${midiInput.name || 'MIDI INPUT'}` : midiAccess ? 'SELECT INPUT' : 'DISCONNECTED';
+  $('#midiStatus').className = midiInput ? 'connected' : '';
+}
+
+function bindMidiInput(inputId) {
+  if (midiInput) midiInput.onmidimessage = null;
+  midiInput = midiAccess?.inputs.get(inputId) || null;
+  if (midiInput) {
+    midiInput.onmidimessage = handleMidiMessage;
+    localStorage.setItem('synced-splat-midi-input-v1', midiInput.name || midiInput.id);
+  }
+  renderMidiInputs();
+}
+
+async function connectMidi() {
+  if (!navigator.requestMIDIAccess) return toast('WEB MIDI IS NOT AVAILABLE IN THIS BROWSER');
+  try {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: false });
+    midiAccess.onstatechange = () => renderMidiInputs();
+    const inputs = [...midiAccess.inputs.values()];
+    const savedName = localStorage.getItem('synced-splat-midi-input-v1');
+    const preferred = inputs.find(input => input.name === savedName) || inputs.find(input => /APC40|APC 40/i.test(input.name || '')) || inputs[0];
+    if (preferred) bindMidiInput(preferred.id);
+    else renderMidiInputs();
+    renderMidiMappings();
+    toast(preferred ? `MIDI CONNECTED / ${preferred.name}` : 'NO MIDI INPUT FOUND');
+  } catch (error) {
+    $('#midiStatus').textContent = 'ACCESS DENIED';
+    toast(error.message);
+  }
+}
+
+function handleMidiMessage(event) {
+  const key = midiMessageKey(event.data);
+  if (!key) return;
+  $('#midiEventMonitor').textContent = `${formatMidiKey(key)} / VALUE ${Number(event.data[2])}`;
+  if (midiLearnAction) {
+    for (const action of Object.keys(midiMappings)) {
+      if (midiMappings[action] === key) delete midiMappings[action];
+    }
+    midiMappings[midiLearnAction] = key;
+    midiLearnAction = null;
+    saveMidiMappings();
+    renderMidiMappings();
+    toast(`MIDI MAPPING SAVED / ${formatMidiKey(key)}`);
+    return;
+  }
+  const now = Date.now();
+  if (midiLastTrigger.key === key && now - midiLastTrigger.at < 400) return;
+  midiLastTrigger = { key, at: now };
+  const action = Object.keys(midiMappings).find(id => midiMappings[id] === key);
+  if (action) executeMidiAction(action);
+}
+
+function executeMidiAction(action) {
+  if (action.startsWith('tab_')) return switchTab(action.slice(4));
+  if (action.startsWith('charuco_')) {
+    switchTab('calibSync');
+    switchCalibrationTab('charuco');
+  }
+  if (action === 'charuco_new') return startCharucoSession();
+  if (action === 'charuco_capture') return captureCharucoPose();
+  if (action === 'charuco_finish') return finishCharucoSession();
+  if (action === 'charuco_cancel') return cancelCharucoSession(false);
+  if (action === 'workflow_stop') return stopWorkflow();
 }
 
 function popOutProcessLog() {
@@ -157,7 +292,7 @@ function renderCharucoState() {
     charucoSquaresY: configured.squaresY ?? 11,
     charucoSquareLength: configured.squareLengthM ?? 0.067,
     charucoMarkerLength: configured.markerLengthM ?? 0.050,
-    charucoFramesPerPose: configured.framesPerPose ?? 5
+    charucoFramesPerPose: configured.framesPerPose ?? 1
   };
   for (const [id, value] of Object.entries(fields)) if (document.activeElement !== $(`#${id}`)) $(`#${id}`).value = value;
   $('#charucoDictionaryName').value = configured.dictionaryName || 'DICT_4X4_50';
@@ -168,21 +303,22 @@ function renderCharucoState() {
   updateCharucoSummary();
 
   const collecting = session?.status === 'collecting';
+  const activeSession = ['arming', 'arm_failed', 'collecting'].includes(session?.status);
   const running = job?.state === 'running';
   const poses = session?.poses || [];
   const imageCount = poses.reduce((sum, pose) => sum + Number(pose.imageCount || 0), 0);
   $('#charucoSessionStatus').textContent = session ? String(session.status).toUpperCase() : 'NO SESSION';
-  $('#charucoSessionStatus').className = collecting ? 'sync-good' : '';
+  $('#charucoSessionStatus').className = collecting ? 'sync-good' : session?.status === 'arm_failed' ? 'sync-bad' : session?.status === 'arming' ? 'sync-warn' : '';
   $('#charucoSessionId').textContent = session?.id || 'Awaiting session';
   $('#charucoPoseCount').textContent = `${poses.length} ${poses.length === 1 ? 'POSE' : 'POSES'}`;
   $('#charucoCameraCount').textContent = session?.cameras?.length ?? phones.length;
   $('#charucoImageCount').textContent = imageCount.toLocaleString();
   $('#charucoNextPose').textContent = String(poses.length + 1).padStart(3, '0');
-  $('#startCharucoSessionBtn').disabled = collecting || running;
+  $('#startCharucoSessionBtn').disabled = activeSession || running;
   $('#captureCharucoPoseBtn').disabled = !collecting || running;
   $('#finishCharucoSessionBtn').disabled = !collecting || running || !poses.length;
-  $('#cancelCharucoSessionBtn').disabled = !collecting || running;
-  $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.disabled = collecting || running; });
+  $('#cancelCharucoSessionBtn').disabled = !activeSession || running;
+  $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.disabled = activeSession || running; });
   $('#charucoPoseList').innerHTML = poses.length ? [...poses].reverse().slice(0, 12).map(pose => `
     <div class="charuco-pose-row">
       <strong>POSE ${String(pose.index).padStart(3, '0')}</strong>
@@ -206,7 +342,7 @@ async function startCharucoSession() {
   try {
     charucoData = await api('/api/calibration/charuco/session', { method: 'POST', body: JSON.stringify(readCharucoControls()) });
     renderCharucoState();
-    toast(`CHARUCO SESSION ${charucoData.session.id} CREATED`);
+    toast(`ARMING CHARUCO SESSION ${charucoData.session.id}`);
   } catch (error) { toast(error.message); }
 }
 
@@ -221,14 +357,15 @@ async function captureCharucoPose() {
 
 async function finishCharucoSession() {
   try {
-    charucoData = await api('/api/calibration/charuco/complete', { method: 'POST', body: '{}' });
+    job = await api('/api/calibration/charuco/complete', { method: 'POST', body: '{}' });
+    renderJob();
     renderCharucoState();
-    toast('CHARUCO CAPTURE SESSION READY FOR DETECTION');
+    toast('TRANSFERRING ALL CHARUCO POSES');
   } catch (error) { toast(error.message); }
 }
 
-async function cancelCharucoSession() {
-  if (!window.confirm('Cancel this ChArUco session? Captured files will be kept.')) return;
+async function cancelCharucoSession(confirmFirst = true) {
+  if (confirmFirst && !window.confirm('Cancel this ChArUco session? Captured files will be kept.')) return;
   try {
     charucoData = await api('/api/calibration/charuco/cancel', { method: 'POST', body: '{}' });
     renderCharucoState();
@@ -453,6 +590,8 @@ function settings() {
   renderColorControls();
   renderColorLeaderSelector();
   renderAutoColorProgress('ready');
+  renderMidiInputs();
+  renderMidiMappings();
   $('#autoColorDetail').textContent = 'READY';
   switchSettingsTab('general');
   $('#settings').showModal();
@@ -943,6 +1082,15 @@ async function boot() {
   $('#captureCharucoPoseBtn').onclick = captureCharucoPose;
   $('#finishCharucoSessionBtn').onclick = finishCharucoSession;
   $('#cancelCharucoSessionBtn').onclick = cancelCharucoSession;
+  $('#connectMidiBtn').onclick = connectMidi;
+  $('#midiInput').onchange = event => bindMidiInput(event.target.value);
+  $('#clearMidiMappingsBtn').onclick = () => {
+    midiMappings = {};
+    midiLearnAction = null;
+    saveMidiMappings();
+    renderMidiMappings();
+    toast('MIDI MAPPINGS CLEARED');
+  };
   $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.oninput = updateCharucoSummary; });
   $('#refreshColorBtn').onclick = loadColorFleet;
   $('#applyColorBtn').onclick = applyColorFleet;

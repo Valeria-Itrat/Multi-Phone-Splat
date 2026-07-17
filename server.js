@@ -22,6 +22,8 @@ const {
   completeSession: completeCharucoSession,
   createSession: createCharucoSession,
   loadLatestSession: loadLatestCharucoSession,
+  markSessionArmed: markCharucoSessionArmed,
+  markSessionArmFailed: markCharucoSessionArmFailed,
   recordPose: recordCharucoPose,
   validateCharucoConfig
 } = require('./lib/charuco-calibration');
@@ -289,7 +291,19 @@ function startCharucoCaptureSession(value = {}) {
   const charuco = validateCharucoConfig({ ...config.charuco, ...value });
   saveConfig({ charuco });
   const session = createCharucoSession(ROOT, config.outputRoot, charuco, phones);
-  addLog(`ChArUco session ${session.id} created with ${phones.length} cameras`);
+  job = createJob('calibration-arm');
+  Object.assign(job, { phase: 'Arming calibration array', calibrationSessionId: session.id });
+  addLog(`ChArUco session ${session.id} created; arming ${phones.length} cameras once`);
+  captureService.run('calibration-arm').then(() => {
+    const armed = markCharucoSessionArmed(ROOT, config.outputRoot);
+    setJobStage('complete', 'Calibration array armed', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: armed });
+  }).catch(error => {
+    markCharucoSessionArmFailed(ROOT, config.outputRoot, error.message);
+    job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'Calibration array arming failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
   return charucoState();
 }
 
@@ -316,18 +330,21 @@ function captureCharucoPose() {
   });
   const overrides = {
     frameCount,
-    alignBeforeCapture: true,
+    alignBeforeCapture: false,
+    captureDelayMs: 500,
+    restorePreviewAfterCapture: false,
     sessionPrefix: `${session.id}-pose-${String(poseIndex).padStart(3, '0')}`
   };
   captureService.run('calibration', overrides).then(result => {
     const updated = recordCharucoPose(ROOT, config.outputRoot, {
-      status: 'captured',
+      status: 'saved_on_phones',
       frameCount,
       cameraCount: phoneCount,
       imageCount: result.metrics?.savedFrames ?? frameCount * phoneCount,
       frameSessionId: result.sessionMetadata?.id || null,
-      frameDirectory: result.sessionDir || result.sessionMetadata?.sessionDir || null,
-      manifestPath: result.manifestPath || null
+      frameDirectory: result.sessionMetadata?.sessionDir || null,
+      captureReportPath: result.sessionMetadata?.preservedReportPath || null,
+      manifestPath: null
     });
     setJobStage('complete', `ChArUco pose ${poseIndex} captured`, 100);
     Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: updated });
@@ -341,15 +358,30 @@ function captureCharucoPose() {
 
 function finishCharucoCaptureSession() {
   if (job.state === 'running' || captureService.running) throw new Error('Wait for the active capture to finish');
-  const session = completeCharucoSession(ROOT, config.outputRoot);
-  addLog(`ChArUco session ${session.id} marked ready for detection`);
-  return charucoState();
+  const session = loadLatestCharucoSession(ROOT, config.outputRoot);
+  if (!session || session.status !== 'collecting') throw new Error('No active ChArUco capture session');
+  if (!session.poses.length) throw new Error('Capture at least one ChArUco pose before finishing the session');
+  job = createJob('calibration-transfer');
+  Object.assign(job, { phase: 'Transferring calibration session', calibrationSessionId: session.id });
+  addLog(`Transferring ${session.poses.length} ChArUco poses in one batch`);
+  captureService.run('calibration-transfer', { captureSessions: session.poses.map(pose => pose.frameDirectory) }).then(result => {
+    const completed = completeCharucoSession(ROOT, config.outputRoot, result.transfers);
+    setJobStage('complete', 'Calibration session transferred', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: completed, calibrationTransfers: result.transfers });
+  }).catch(error => {
+    job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'Calibration transfer failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return job;
 }
 
-function cancelCharucoCaptureSession() {
+async function cancelCharucoCaptureSession() {
   if (job.state === 'running' || captureService.running) throw new Error('Stop the active workflow before cancelling the session');
   const session = cancelCharucoSession(ROOT, config.outputRoot);
   addLog(`ChArUco session ${session.id} cancelled`);
+  try { await captureService.run('calibration-disarm'); }
+  catch (error) { addLog(`Preview restore warning: ${error.message}`); }
   return charucoState();
 }
 
@@ -571,8 +603,8 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco' && req.method === 'GET') return json(res,200,charucoState());
     if (url.pathname === '/api/calibration/charuco/session' && req.method === 'POST') return json(res,201,startCharucoCaptureSession(await body(req)));
     if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
-    if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,200,finishCharucoCaptureSession());
-    if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,cancelCharucoCaptureSession());
+    if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,202,finishCharucoCaptureSession());
+    if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
     if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }

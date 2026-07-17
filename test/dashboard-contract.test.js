@@ -62,6 +62,17 @@ test('calibration view exposes synchronized ChArUco acquisition', () => {
   }
   assert.match(app, /\/api\/calibration\/charuco/);
   assert.match(html, /DICT_4X4_50/);
+  assert.match(html, /FINISH \+ TRANSFER SESSION/);
+  assert.match(backend, /calibration-transfer/);
+});
+
+test('system settings expose learnable Web MIDI controls', () => {
+  for (const id of ['connectMidiBtn', 'midiInput', 'midiStatus', 'midiMappingList', 'clearMidiMappingsBtn', 'midiEventMonitor']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /requestMIDIAccess/);
+  assert.match(app, /MIDI_ACTIONS/);
+  assert.match(app, /charuco_capture/);
 });
 
 test('system settings expose CameraScope fleet color processing controls', () => {

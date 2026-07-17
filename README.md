@@ -10,7 +10,9 @@ npm start
 
 Open `http://127.0.0.1:4173`. The dashboard provides configurable phone selection, CameraScope/Python paths, session prefix, frame count, JPEG quality, fleet-level color processing, optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts, measured frame intervals, and cross-phone timing statistics.
 
-Version 0.2 adds synchronized ChArUco acquisition under **02 Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Each pose is phase-aligned across all selected phones and recorded in a persistent calibration session.
+Version 0.2 adds synchronized ChArUco acquisition under **02 Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session prepares, synchronizes, and phase-aligns the selected array once. Each pose then saves one JPEG per phone locally; **Finish + Transfer Session** performs one batched ADB transfer and restores the previews.
+
+The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
 
 The Color Processing config tab reads and compares the requested CameraScope state across selected phones. It supports manual white balance gains, color correction matrices, tonemapping, and Camera2 post-processing modes. Saved color settings are reapplied before each synchronized capture.
 

@@ -1,9 +1,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const {
+  CameraScopeCaptureService,
   analyseCaptureReport,
   buildCaptureSequenceArgs,
+  buildPhaseAlignArgs,
   buildSyncArgs,
   parseCliJson,
   selectedPhones,
@@ -61,6 +66,48 @@ test('sync-many includes every selected phone and one worker per phone', () => {
   assert.equal(args[args.indexOf('--count') + 1], '30');
   assert.equal(args[args.indexOf('--jobs') + 1], '8');
   assert.equal(args.filter(value => value.startsWith('192.168.50.')).length, 8);
+});
+
+test('calibration arming phase-aligns every selected phone once', () => {
+  const args = buildPhaseAlignArgs('cli.py', phones);
+  assert.deepEqual(args.slice(args.indexOf('--hosts') + 1, args.indexOf('--jobs')), phones.map(phone => phone.ip));
+  assert.equal(args[args.indexOf('--jobs') + 1], '8');
+  assert.ok(args.includes('--anchor-delay-ms'));
+});
+
+test('fast calibration capture supports one frame and a short scheduling delay', () => {
+  const args = buildCaptureSequenceArgs('cli.py', phones, {
+    frameCount: 1,
+    jpegQuality: 90,
+    sessionPrefix: 'charuco-pose-001',
+    alignBeforeCapture: false,
+    captureDelayMs: 500
+  });
+  assert.equal(args[args.indexOf('--frame-count') + 1], '1');
+  assert.equal(args[args.indexOf('--delay-ms') + 1], '500');
+  assert.equal(args.includes('--align-first'), false);
+});
+
+test('calibration transfer loads every deferred pose report as one batch', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-transfer-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const sessionDirectories = ['pose-001', 'pose-002'].map(id => {
+    const sessionDir = path.join(root, 'captures', 'frames', id);
+    const reportPath = path.join(sessionDir, 'reports', 'camerascope-sequence.json');
+    fs.mkdirSync(path.dirname(reportPath), { recursive: true });
+    fs.writeFileSync(reportPath, JSON.stringify({ frameCount: 1, results: [] }));
+    fs.writeFileSync(path.join(sessionDir, 'session.json'), JSON.stringify({ id, sessionDir, preservedReportPath: reportPath, phones }));
+    return sessionDir;
+  });
+  const transferred = [];
+  const service = new CameraScopeCaptureService({ root, getConfig: () => ({}), log: () => {}, update: () => {}, stage: () => {} });
+  service.transfer = async (_config, metadata, report) => {
+    transferred.push(metadata.id);
+    return { sessionDir: metadata.sessionDir, manifestPath: `${metadata.sessionDir}/frame-manifest.json`, transferFailures: 0, frameCount: report.frameCount };
+  };
+  const results = await service.transferStoredCaptures({ outputRoot: 'captures' }, sessionDirectories);
+  assert.deepEqual(transferred, ['pose-001', 'pose-002']);
+  assert.equal(results.length, 2);
 });
 
 test('eight-phone 90-frame report produces 720 records and leader-domain spans', () => {

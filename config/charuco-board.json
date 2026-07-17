@@ -4,6 +4,6 @@
   "squareLengthM": 0.067,
   "markerLengthM": 0.05,
   "dictionaryName": "DICT_4X4_50",
-  "framesPerPose": 5,
+  "framesPerPose": 1,
   "referenceCameraId": "cam-1"
 }

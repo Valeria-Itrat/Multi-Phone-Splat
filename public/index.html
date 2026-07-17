@@ -6,7 +6,7 @@
   <title>Synced Splat Control | Rice EXP LAB</title>
   <link rel="stylesheet" href="/styles.css?v=0.2">
   <link rel="stylesheet" href="/gateway.css?v=0.1.1">
-  <link rel="stylesheet" href="/controls.css?v=0.1.2">
+  <link rel="stylesheet" href="/controls.css?v=0.2.1">
   <link rel="stylesheet" href="/viewer.css?v=0.1.1">
 </head>
 <body>
@@ -84,12 +84,12 @@
                 <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
                 <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
                 <label>REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
-                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" min="1" max="10" value="5"></label>
+                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" min="1" max="10" value="1"></label>
               </div>
               <div class="charuco-actions">
                 <button id="startCharucoSessionBtn">NEW SESSION</button>
                 <button class="primary-action" id="captureCharucoPoseBtn" disabled>CAPTURE SYNCHRONIZED POSE</button>
-                <button id="finishCharucoSessionBtn" disabled>FINISH CAPTURE SESSION</button>
+                <button id="finishCharucoSessionBtn" disabled>FINISH + TRANSFER SESSION</button>
                 <button class="danger-action" id="cancelCharucoSessionBtn" disabled>CANCEL SESSION</button>
               </div>
             </section>
@@ -302,6 +302,7 @@
       <nav class="settings-tabs" aria-label="Configuration sections">
         <button type="button" class="active" data-settings-tab="general">GENERAL</button>
         <button type="button" data-settings-tab="color">COLOR PROCESSING</button>
+        <button type="button" data-settings-tab="midi">MIDI CONTROL</button>
         <button type="button" data-settings-tab="devices">DEVICES</button>
       </nav>
 
@@ -387,6 +388,21 @@
         </div>
       </section>
 
+      <section class="settings-panel" data-settings-panel="midi">
+        <div class="midi-control-head">
+          <div><span>CONTROL SURFACE</span><h3>APC40MKII / Web MIDI</h3></div>
+          <b id="midiStatus">DISCONNECTED</b>
+        </div>
+        <div class="midi-connect-row">
+          <label>MIDI INPUT<select id="midiInput"><option value="">NO DEVICE</option></select></label>
+          <button type="button" class="primary-action" id="connectMidiBtn">CONNECT MIDI</button>
+          <button type="button" id="clearMidiMappingsBtn">CLEAR MAPPINGS</button>
+        </div>
+        <div class="midi-mapping-head"><span>ACTION</span><span>ASSIGNED CONTROL</span><span></span></div>
+        <div class="midi-mapping-list" id="midiMappingList"></div>
+        <output class="midi-event-monitor" id="midiEventMonitor">NO MIDI EVENT</output>
+      </section>
+
       <section class="settings-panel" data-settings-panel="devices">
         <div class="settings-section-head"><div><span>PHONE INVENTORY</span><h3>Capture array</h3></div></div>
         <div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div>
@@ -398,6 +414,6 @@
   </dialog>
   <div id="toast"></div>
   <script src="/splat-viewer.js?v=0.1.1"></script>
-  <script src="/app.js?v=0.2"></script>
+  <script src="/app.js?v=0.2.1"></script>
 </body>
 </html>

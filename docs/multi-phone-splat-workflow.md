@@ -11,7 +11,7 @@ Dashboard version 0.2 adds session-based ChArUco acquisition to **02 Calib / Syn
 - 0.050 m marker length
 - OpenCV dictionary `DICT_4X4_50`
 
-Start a session after selecting the participating phones and reference camera. Each **Capture synchronized pose** action runs a fresh CameraScope phase-aligned sequence, transfers the images, and appends the pose to `captures\multi-phone-splat\calibration\<session>\session.json`. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+Start a session after selecting the participating phones and reference camera. Session creation performs CameraScope preflight, capture-pipeline preparation, clock synchronization, and phase alignment once. Each **Capture synchronized pose** action then schedules one JPEG per phone with the prepared array and appends its local capture report to `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls every recorded pose over ADB as one batch and restores the phone previews. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
 
 ## Components
 
