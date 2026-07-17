@@ -57,7 +57,7 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
 });
 
 test('calibration view exposes synchronized ChArUco acquisition', () => {
-  for (const id of ['charucoSquaresX', 'charucoSquaresY', 'charucoSquareLength', 'charucoMarkerLength', 'charucoDictionaryName', 'charucoReferenceCamera', 'charucoFramesPerPose', 'startCharucoSessionBtn', 'captureCharucoPoseBtn', 'finishCharucoSessionBtn', 'charucoPoseList']) {
+  for (const id of ['charucoSquaresX', 'charucoSquaresY', 'charucoSquareLength', 'charucoMarkerLength', 'charucoDictionaryName', 'charucoReferenceCamera', 'charucoFramesPerPose', 'startCharucoSessionBtn', 'captureCharucoPoseBtn', 'finishCharucoSessionBtn', 'cancelCharucoSessionBtn', 'charucoPoseList']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/calibration\/charuco/);

@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const {
   DEFAULT_CHARUCO,
+  cancelSession,
   completeSession,
   createSession,
   loadLatestSession,
@@ -29,6 +30,17 @@ test('default ChArUco profile matches the physical EXP LAB board', () => {
     referenceCameraId: 'cam-1'
   });
   assert.throws(() => validateCharucoConfig({ markerLengthM: 0.067 }), /smaller than squareLengthM/);
+});
+
+test('an active session can be cancelled without deleting its record', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-cancel-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  createSession(root, 'captures', DEFAULT_CHARUCO, phones);
+  const cancelled = cancelSession(root, 'captures');
+  assert.equal(cancelled.status, 'cancelled');
+  assert.ok(cancelled.cancelledAt);
+  assert.equal(loadLatestSession(root, 'captures').status, 'cancelled');
 });
 
 test('capture sessions preserve board geometry, stable camera IDs, and poses', t => {

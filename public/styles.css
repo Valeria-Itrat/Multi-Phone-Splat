@@ -376,7 +376,7 @@ select:focus-visible {
 
 .charuco-actions {
   display: grid;
-  grid-template-columns: minmax(120px, 1fr) minmax(210px, 1.5fr) minmax(150px, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   padding: 0 18px 18px;
 }
@@ -393,6 +393,7 @@ select:focus-visible {
 
 .charuco-actions .primary-action { grid-column: auto; }
 .charuco-actions button:disabled { cursor: default; opacity: .35; }
+.charuco-actions .danger-action:not(:disabled) { border-color: #754940; color: #f2b3a7; background: #382825; }
 
 .charuco-session-metrics {
   display: grid;

@@ -18,6 +18,7 @@ const {
 } = require('./lib/camerascope-color');
 const {
   DEFAULT_CHARUCO,
+  cancelSession: cancelCharucoSession,
   completeSession: completeCharucoSession,
   createSession: createCharucoSession,
   loadLatestSession: loadLatestCharucoSession,
@@ -37,7 +38,7 @@ const PHONE_INVENTORY = [
   ['192.168.50.105', 'ZY22G3DNSR'],
   ['192.168.50.106', 'ZY22GV79Q4'],
   ['192.168.50.107', 'ZY22G39ZN4'],
-  ['192.168.1.100', 'ZD2224GFNF']
+  ['192.168.50.108', 'ZD2224GFNF']
 ];
 const DEFAULTS = {
   phones: PHONE_INVENTORY.map(([ip, serial], i) => ({ id: `cam-${i + 1}`, name: `CAM ${String(i + 1).padStart(2,'0')}`, ip, serial, enabled: true, previewUrl: '' })),
@@ -345,6 +346,13 @@ function finishCharucoCaptureSession() {
   return charucoState();
 }
 
+function cancelCharucoCaptureSession() {
+  if (job.state === 'running' || captureService.running) throw new Error('Stop the active workflow before cancelling the session');
+  const session = cancelCharucoSession(ROOT, config.outputRoot);
+  addLog(`ChArUco session ${session.id} cancelled`);
+  return charucoState();
+}
+
 async function colorFleetState() {
   const phones = selectedPhones(config);
   const results = await readColorProcessing(phones);
@@ -564,6 +572,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco/session' && req.method === 'POST') return json(res,201,startCharucoCaptureSession(await body(req)));
     if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
     if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,200,finishCharucoCaptureSession());
+    if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,cancelCharucoCaptureSession());
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
     if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }

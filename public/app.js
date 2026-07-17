@@ -181,6 +181,7 @@ function renderCharucoState() {
   $('#startCharucoSessionBtn').disabled = collecting || running;
   $('#captureCharucoPoseBtn').disabled = !collecting || running;
   $('#finishCharucoSessionBtn').disabled = !collecting || running || !poses.length;
+  $('#cancelCharucoSessionBtn').disabled = !collecting || running;
   $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.disabled = collecting || running; });
   $('#charucoPoseList').innerHTML = poses.length ? [...poses].reverse().slice(0, 12).map(pose => `
     <div class="charuco-pose-row">
@@ -223,6 +224,15 @@ async function finishCharucoSession() {
     charucoData = await api('/api/calibration/charuco/complete', { method: 'POST', body: '{}' });
     renderCharucoState();
     toast('CHARUCO CAPTURE SESSION READY FOR DETECTION');
+  } catch (error) { toast(error.message); }
+}
+
+async function cancelCharucoSession() {
+  if (!window.confirm('Cancel this ChArUco session? Captured files will be kept.')) return;
+  try {
+    charucoData = await api('/api/calibration/charuco/cancel', { method: 'POST', body: '{}' });
+    renderCharucoState();
+    toast('CHARUCO CAPTURE SESSION CANCELLED');
   } catch (error) { toast(error.message); }
 }
 
@@ -932,6 +942,7 @@ async function boot() {
   $('#startCharucoSessionBtn').onclick = startCharucoSession;
   $('#captureCharucoPoseBtn').onclick = captureCharucoPose;
   $('#finishCharucoSessionBtn').onclick = finishCharucoSession;
+  $('#cancelCharucoSessionBtn').onclick = cancelCharucoSession;
   $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.oninput = updateCharucoSummary; });
   $('#refreshColorBtn').onclick = loadColorFleet;
   $('#applyColorBtn').onclick = applyColorFleet;
