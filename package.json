@@ -1,6 +1,6 @@
 {
   "name": "multi-phone-splat-console",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local CameraScope capture and 4D Gaussian splat control console",
   "scripts": {

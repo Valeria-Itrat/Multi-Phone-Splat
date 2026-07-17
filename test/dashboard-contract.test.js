@@ -6,6 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
+const processLog = fs.readFileSync(path.join(root, 'public', 'process-log.html'), 'utf8');
 const workflow = fs.readFileSync(path.join(root, 'scripts', 'multi_phone_splat_workflow.ps1'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'lib', 'camerascope-capture.js'), 'utf8');
 
@@ -30,6 +31,46 @@ test('dashboard workflow includes all capture lifecycle states', () => {
     assert.match(app, new RegExp(state));
   }
   assert.match(html, /id="stopBtn"/);
+});
+
+test('dashboard exposes the seven-stage control-room navigation and persistent rail', () => {
+  for (const tab of ['devices', 'calibSync', 'capture', 'transfer', 'frameReview', 'splatGen', 'splatReview']) {
+    assert.match(html, new RegExp(`data-tab="${tab}"`));
+    assert.match(html, new RegExp(`id="${tab}"`));
+  }
+  assert.match(html, /class="operator-rail"/);
+  assert.match(html, /rice-university-horizontal-blue\.svg/);
+  assert.match(html, /SYNCED SPLAT CONTROL/);
+  assert.match(html, /EXP LAB/);
+});
+
+test('dashboard exposes versioning and a live pop-out process log', () => {
+  assert.match(html, /VERSION 0\.2/);
+  assert.match(html, /id="popoutLogBtn"/);
+  assert.match(html, /id="processLogDialog"/);
+  assert.match(html, /OPEN SEPARATELY/);
+  assert.match(app, /processLogDialog/);
+  assert.match(processLog, /VERSION 0\.2/);
+  assert.match(processLog, /id="processLog"/);
+  assert.match(processLog, /process-log\.js\?v=0\.1/);
+  assert.match(html, /app\.js\?v=0\.2/);
+});
+
+test('calibration view exposes synchronized ChArUco acquisition', () => {
+  for (const id of ['charucoSquaresX', 'charucoSquaresY', 'charucoSquareLength', 'charucoMarkerLength', 'charucoDictionaryName', 'charucoReferenceCamera', 'charucoFramesPerPose', 'startCharucoSessionBtn', 'captureCharucoPoseBtn', 'finishCharucoSessionBtn', 'charucoPoseList']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /\/api\/calibration\/charuco/);
+  assert.match(html, /DICT_4X4_50/);
+});
+
+test('system settings expose CameraScope fleet color processing controls', () => {
+  for (const id of ['awbMode', 'wbGainR', 'colorCorrectionMode', 'colorMatrix0', 'tonemapMode', 'tonemapCurveRed', 'tonemapGamma', 'tonemapPreset', 'noiseReductionMode', 'edgeMode', 'hotPixelMode', 'shadingMode', 'refreshColorBtn', 'applyColorBtn', 'resetColorBtn', 'colorLeader', 'syncAutoColorBtn', 'autoColorSearching', 'autoColorConverged', 'autoColorLocked']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /\/api\/color-processing/);
+  assert.match(app, /\/api\/color-processing\/follow-leader/);
+  assert.match(app, /MIXED/);
 });
 
 test('PowerShell and dashboard capture paths use CameraScope alignment with automatic interval', () => {

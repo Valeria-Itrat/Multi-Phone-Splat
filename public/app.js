@@ -10,6 +10,26 @@ let playbackData = { session: null, frames: [] };
 let playbackIndex = 0;
 let playbackTimer = 0;
 let playbackLoaded = false;
+let colorFleet = { phones: [], mixedFields: [], total: 0, online: 0, failed: 0 };
+let charucoData = { configured: {}, session: null, phones: [] };
+
+const DEFAULT_COLOR_PROCESSING = {
+  awbMode: 'OFF',
+  awbLock: false,
+  whiteBalanceGains: [2, 1, 1, 2],
+  colorCorrectionMode: 'TRANSFORM_MATRIX',
+  colorCorrectionTransform: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+  tonemapMode: 'CONTRAST_CURVE',
+  tonemapCurveRed: [0, 0, 1, 1],
+  tonemapCurveGreen: [0, 0, 1, 1],
+  tonemapCurveBlue: [0, 0, 1, 1],
+  tonemapGamma: 1,
+  tonemapPreset: 'SRGB',
+  noiseReductionMode: 'OFF',
+  edgeMode: 'OFF',
+  hotPixelMode: 'OFF',
+  shadingMode: 'OFF'
+};
 
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
@@ -30,6 +50,11 @@ function toast(text) {
   setTimeout(() => element.classList.remove('show'), 3200);
 }
 
+function popOutProcessLog() {
+  const dialog = $('#processLogDialog');
+  if (!dialog.open) dialog.showModal();
+}
+
 function selectedPhoneCount() {
   return cfg.phones.filter(phone => phone.enabled !== false).length;
 }
@@ -38,6 +63,8 @@ function updateSelectedCount() {
   const count = selectedPhoneCount();
   $('#selectedCount').textContent = count;
   $('#onlineCount').textContent = `${count} selected / ${cfg.phones.length} configured`;
+  $('#capturePlanPhones').textContent = count;
+  $('#capturePlanExpected').textContent = (count * (Number(cfg.frameCount) || 0)).toLocaleString();
 }
 
 function renderCameras() {
@@ -69,9 +96,15 @@ function renderCaptureControls() {
   $('#jpegQualityInput').value = cfg.jpegQuality || 90;
   $('#alignBeforeCapture').checked = cfg.alignBeforeCapture !== false;
   $('#wakeBeforeCapture').checked = Boolean(cfg.wakeBeforeCapture);
+  const intervalSource = /measured/i.test(String(job?.intervalSource || '')) ? 'MEASURED' : String(job?.intervalSource || 'AUTO').toUpperCase();
   $('#intervalDisplay').textContent = job?.authoritativeIntervalNs
-    ? `${(Number(job.authoritativeIntervalNs) / 1e6).toFixed(6)} MS / ${String(job.intervalSource || 'MEASURED').toUpperCase()}`
+    ? `${(Number(job.authoritativeIntervalNs) / 1e6).toFixed(6)} MS / ${intervalSource}`
     : 'AUTO / MEASURED';
+  $('#capturePlanSession').textContent = cfg.sessionPrefix || 'multi-phone-splat';
+  $('#capturePlanFrames').textContent = cfg.frameCount || 90;
+  $('#capturePlanPhones').textContent = selectedPhoneCount();
+  $('#capturePlanExpected').textContent = (selectedPhoneCount() * (Number(cfg.frameCount) || 90)).toLocaleString();
+  $('#capturePlanState').textContent = job?.state === 'running' ? job.phase : `${selectedPhoneCount()} devices armed for phase-aligned capture`;
 }
 
 function readCaptureControls() {
@@ -81,6 +114,316 @@ function readCaptureControls() {
   cfg.alignBeforeCapture = $('#alignBeforeCapture').checked;
   cfg.wakeBeforeCapture = $('#wakeBeforeCapture').checked;
   cfg.captureKind = 'yuv-jpeg';
+}
+
+function switchSettingsTab(id) {
+  $$('[data-settings-tab]').forEach(button => button.classList.toggle('active', button.dataset.settingsTab === id));
+  $$('[data-settings-panel]').forEach(panel => panel.classList.toggle('active', panel.dataset.settingsPanel === id));
+}
+
+function switchCalibrationTab(id) {
+  $$('[data-calibration-tab]').forEach(button => button.classList.toggle('active', button.dataset.calibrationTab === id));
+  $$('[data-calibration-panel]').forEach(panel => panel.classList.toggle('active', panel.dataset.calibrationPanel === id));
+  const context = { charuco: 'Synchronized board acquisition', timing: 'Leader-domain timing qualification', results: 'No solved profile available' };
+  $('#syncIntervalState').textContent = context[id] || '';
+}
+
+function readCharucoControls() {
+  return {
+    squaresX: Number($('#charucoSquaresX').value),
+    squaresY: Number($('#charucoSquaresY').value),
+    squareLengthM: Number($('#charucoSquareLength').value),
+    markerLengthM: Number($('#charucoMarkerLength').value),
+    dictionaryName: $('#charucoDictionaryName').value,
+    referenceCameraId: $('#charucoReferenceCamera').value,
+    framesPerPose: Number($('#charucoFramesPerPose').value)
+  };
+}
+
+function updateCharucoSummary() {
+  const value = readCharucoControls();
+  $('#charucoGrid').textContent = `${value.squaresX || '-'} x ${value.squaresY || '-'}`;
+  $('#charucoSquare').textContent = Number.isFinite(value.squareLengthM) ? `${Math.round(value.squareLengthM * 1000)} mm` : '-';
+  $('#charucoMarker').textContent = Number.isFinite(value.markerLengthM) ? `${Math.round(value.markerLengthM * 1000)} mm` : '-';
+  $('#charucoDictionary').textContent = value.dictionaryName.replace(/^DICT_/, '').replaceAll('_', ' ');
+}
+
+function renderCharucoState() {
+  const configured = charucoData.configured || {};
+  const session = charucoData.session;
+  const phones = charucoData.phones || [];
+  const fields = {
+    charucoSquaresX: configured.squaresX ?? 8,
+    charucoSquaresY: configured.squaresY ?? 11,
+    charucoSquareLength: configured.squareLengthM ?? 0.067,
+    charucoMarkerLength: configured.markerLengthM ?? 0.050,
+    charucoFramesPerPose: configured.framesPerPose ?? 5
+  };
+  for (const [id, value] of Object.entries(fields)) if (document.activeElement !== $(`#${id}`)) $(`#${id}`).value = value;
+  $('#charucoDictionaryName').value = configured.dictionaryName || 'DICT_4X4_50';
+  const reference = $('#charucoReferenceCamera');
+  const currentReference = reference.value || configured.referenceCameraId;
+  reference.innerHTML = phones.map(phone => `<option value="${esc(phone.id)}">${esc(phone.name)} / ${esc(phone.serial)}</option>`).join('');
+  reference.value = phones.some(phone => phone.id === currentReference) ? currentReference : phones[0]?.id || '';
+  updateCharucoSummary();
+
+  const collecting = session?.status === 'collecting';
+  const running = job?.state === 'running';
+  const poses = session?.poses || [];
+  const imageCount = poses.reduce((sum, pose) => sum + Number(pose.imageCount || 0), 0);
+  $('#charucoSessionStatus').textContent = session ? String(session.status).toUpperCase() : 'NO SESSION';
+  $('#charucoSessionStatus').className = collecting ? 'sync-good' : '';
+  $('#charucoSessionId').textContent = session?.id || 'Awaiting session';
+  $('#charucoPoseCount').textContent = `${poses.length} ${poses.length === 1 ? 'POSE' : 'POSES'}`;
+  $('#charucoCameraCount').textContent = session?.cameras?.length ?? phones.length;
+  $('#charucoImageCount').textContent = imageCount.toLocaleString();
+  $('#charucoNextPose').textContent = String(poses.length + 1).padStart(3, '0');
+  $('#startCharucoSessionBtn').disabled = collecting || running;
+  $('#captureCharucoPoseBtn').disabled = !collecting || running;
+  $('#finishCharucoSessionBtn').disabled = !collecting || running || !poses.length;
+  $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.disabled = collecting || running; });
+  $('#charucoPoseList').innerHTML = poses.length ? [...poses].reverse().slice(0, 12).map(pose => `
+    <div class="charuco-pose-row">
+      <strong>POSE ${String(pose.index).padStart(3, '0')}</strong>
+      <span>${esc(pose.frameSessionId || 'CAPTURE SESSION')}</span>
+      <code>${Number(pose.imageCount || 0)} IMAGES</code>
+      <b>${esc(String(pose.status || 'captured').toUpperCase())}</b>
+    </div>
+  `).join('') : '<p class="empty-state">No synchronized ChArUco poses captured.</p>';
+}
+
+async function loadCharucoState() {
+  try {
+    charucoData = await api('/api/calibration/charuco');
+    renderCharucoState();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function startCharucoSession() {
+  try {
+    charucoData = await api('/api/calibration/charuco/session', { method: 'POST', body: JSON.stringify(readCharucoControls()) });
+    renderCharucoState();
+    toast(`CHARUCO SESSION ${charucoData.session.id} CREATED`);
+  } catch (error) { toast(error.message); }
+}
+
+async function captureCharucoPose() {
+  try {
+    job = await api('/api/calibration/charuco/capture', { method: 'POST', body: '{}' });
+    renderJob();
+    renderCharucoState();
+    toast(`CAPTURING CHARUCO POSE ${String(job.calibrationPoseIndex).padStart(3, '0')}`);
+  } catch (error) { toast(error.message); }
+}
+
+async function finishCharucoSession() {
+  try {
+    charucoData = await api('/api/calibration/charuco/complete', { method: 'POST', body: '{}' });
+    renderCharucoState();
+    toast('CHARUCO CAPTURE SESSION READY FOR DETECTION');
+  } catch (error) { toast(error.message); }
+}
+
+function colorSettings() {
+  return { ...DEFAULT_COLOR_PROCESSING, ...(cfg.colorProcessing || {}) };
+}
+
+function renderColorControls(value = colorSettings()) {
+  const color = { ...DEFAULT_COLOR_PROCESSING, ...value };
+  for (const id of ['awbMode', 'colorCorrectionMode', 'tonemapMode', 'tonemapPreset', 'noiseReductionMode', 'edgeMode', 'hotPixelMode', 'shadingMode']) {
+    $(`#${id}`).value = color[id];
+  }
+  ['wbGainR', 'wbGainGEven', 'wbGainGOdd', 'wbGainB'].forEach((id, index) => { $(`#${id}`).value = color.whiteBalanceGains[index]; });
+  color.colorCorrectionTransform.forEach((entry, index) => { $(`#colorMatrix${index}`).value = entry; });
+  for (const id of ['tonemapCurveRed', 'tonemapCurveGreen', 'tonemapCurveBlue']) $(`#${id}`).value = color[id].join(', ');
+  $('#tonemapGamma').value = color.tonemapGamma;
+  updateColorControlVisibility();
+}
+
+function renderColorLeaderSelector() {
+  const phones = cfg.phones.filter(phone => phone.enabled !== false);
+  const select = $('#colorLeader');
+  select.innerHTML = phones.map(phone => `<option value="${esc(phone.id)}">${esc(phone.name)} / ${esc(phone.ip)}</option>`).join('');
+  const preferred = phones.some(phone => phone.id === cfg.colorLeaderId) ? cfg.colorLeaderId : phones[0]?.id;
+  if (preferred) select.value = preferred;
+  $('#syncAutoColorBtn').disabled = !phones.length;
+}
+
+function renderAutoColorProgress(state = 'ready', sampling = null) {
+  const order = ['searching', 'converged', 'locked'];
+  const activeIndex = order.indexOf(state);
+  order.forEach((name, index) => {
+    const element = $(`#autoColor${name[0].toUpperCase()}${name.slice(1)}`);
+    element.className = index < activeIndex || state === 'locked' ? 'complete' : index === activeIndex ? 'active' : '';
+  });
+  if (state === 'failed') $('#autoColorSearching').className = 'failed';
+  if (!sampling) return;
+  const frame = sampling.lockedFrame || sampling.convergedFrame || {};
+  const timestamp = Number(frame.frameTimestampNs);
+  const timestampText = Number.isFinite(timestamp) ? `${(timestamp / 1e9).toFixed(6)} S SENSOR` : 'NO SENSOR TIMESTAMP';
+  $('#autoColorDetail').textContent = `FRAME ${frame.frameNumber ?? frame.captureSequenceId ?? '-'} / ${timestampText} / ${sampling.elapsedMs || 0} MS`;
+}
+
+function parseColorList(id, label) {
+  const values = $(`#${id}`).value.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+  if (!values.length || values.some(value => !Number.isFinite(value))) throw new Error(`${label} contains an invalid number`);
+  return values;
+}
+
+function readColorControls() {
+  const color = {
+    awbMode: $('#awbMode').value,
+    awbLock: false,
+    whiteBalanceGains: ['wbGainR', 'wbGainGEven', 'wbGainGOdd', 'wbGainB'].map(id => Number($(`#${id}`).value)),
+    colorCorrectionMode: $('#colorCorrectionMode').value,
+    colorCorrectionTransform: Array.from({ length: 9 }, (_, index) => Number($(`#colorMatrix${index}`).value)),
+    tonemapMode: $('#tonemapMode').value,
+    tonemapCurveRed: parseColorList('tonemapCurveRed', 'Red curve'),
+    tonemapCurveGreen: parseColorList('tonemapCurveGreen', 'Green curve'),
+    tonemapCurveBlue: parseColorList('tonemapCurveBlue', 'Blue curve'),
+    tonemapGamma: Number($('#tonemapGamma').value),
+    tonemapPreset: $('#tonemapPreset').value,
+    noiseReductionMode: $('#noiseReductionMode').value,
+    edgeMode: $('#edgeMode').value,
+    hotPixelMode: $('#hotPixelMode').value,
+    shadingMode: $('#shadingMode').value
+  };
+  if ([...color.whiteBalanceGains, ...color.colorCorrectionTransform, color.tonemapGamma].some(value => !Number.isFinite(value))) {
+    throw new Error('Color processing contains an invalid number');
+  }
+  cfg.colorProcessing = color;
+  return color;
+}
+
+function updateColorControlVisibility() {
+  const manual = $('#awbMode').value === 'OFF';
+  $('#manualWhiteBalanceGroup').classList.toggle('inactive', !manual);
+  $$('#manualWhiteBalanceGroup input').forEach(input => { input.disabled = !manual; });
+  $('#colorMatrixGroup').classList.toggle('mode-hidden', $('#colorCorrectionMode').value !== 'TRANSFORM_MATRIX');
+  const tonemapMode = $('#tonemapMode').value;
+  $('#tonemapCurveGroup').classList.toggle('mode-hidden', tonemapMode !== 'CONTRAST_CURVE');
+  $('#tonemapGammaGroup').classList.toggle('mode-hidden', tonemapMode !== 'GAMMA_VALUE');
+  $('#tonemapPresetGroup').classList.toggle('mode-hidden', tonemapMode !== 'PRESET_CURVE');
+}
+
+function renderColorFleet(data = colorFleet) {
+  colorFleet = data;
+  const status = $('#colorFleetStatus');
+  status.className = '';
+  status.title = '';
+  if (!data.total) {
+    status.textContent = 'NO PHONES SELECTED';
+    status.classList.add('failed');
+  } else if (!data.online) {
+    status.textContent = `0 / ${data.total} ONLINE`;
+    status.classList.add('failed');
+  } else if (data.mixedFields?.length) {
+    status.textContent = `MIXED / ${data.mixedFields.length} FIELDS`;
+    status.title = `Mixed: ${data.mixedFields.join(', ')}`;
+    status.classList.add('mixed');
+  } else if (data.failed) {
+    status.textContent = `${data.online} / ${data.total} MATCHED`;
+    status.classList.add('failed');
+  } else {
+    status.textContent = `${data.online} / ${data.total} MATCHED`;
+    status.classList.add('matched');
+  }
+  const phones = data.phones || [];
+  $('#colorPhoneResults').innerHTML = phones.length ? phones.map(phone => {
+    const detail = phone.applyError || (phone.ok
+      ? `${phone.colorProcessing?.awbMode || '-'} AWB / ${phone.colorProcessing?.tonemapMode || '-'} TONEMAP`
+      : phone.error || 'No response');
+    const state = phone.role === 'leader' && phone.ok ? 'LEADER LOCKED'
+      : phone.role === 'follower' && phone.ok ? 'FOLLOWER MATCHED'
+      : phone.applied ? 'APPLIED' : phone.ok ? 'ONLINE' : 'FAILED';
+    return `<div class="color-phone-row"><strong>${esc(phone.name || phone.id || phone.ip)}</strong><span>${esc(detail)}</span><b class="${phone.ok ? '' : 'failed'}">${state}</b></div>`;
+  }).join('') : '<p>Read selected phones to compare their requested color state.</p>';
+}
+
+async function loadColorFleet() {
+  const button = $('#refreshColorBtn');
+  button.disabled = true;
+  $('#colorFleetStatus').textContent = 'READING';
+  $('#colorFleetStatus').className = '';
+  try {
+    renderColorFleet(await api('/api/color-processing'));
+  } catch (error) {
+    $('#colorFleetStatus').textContent = 'READ FAILED';
+    $('#colorFleetStatus').className = 'failed';
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function applyColorFleet() {
+  const button = $('#applyColorBtn');
+  try {
+    const value = readColorControls();
+    button.disabled = true;
+    button.textContent = 'APPLYING TO SELECTED PHONES';
+    const result = await api('/api/color-processing/apply', { method: 'POST', body: JSON.stringify({ value }) });
+    cfg.colorProcessing = result.configured;
+    renderColorControls();
+    renderColorFleet(result);
+    const applied = result.phones.filter(phone => phone.applied).length;
+    toast(`${applied}/${result.total} PHONES ACCEPTED COLOR CONFIGURATION`);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'APPLY TO SELECTED PHONES';
+  }
+}
+
+async function resetColorFleet() {
+  const button = $('#resetColorBtn');
+  try {
+    button.disabled = true;
+    button.textContent = 'RESETTING SELECTED PHONES';
+    const result = await api('/api/color-processing/reset', { method: 'POST', body: '{}' });
+    cfg.colorProcessing = result.configured;
+    renderColorControls();
+    renderColorFleet(result);
+    toast(`${result.phones.filter(phone => phone.applied).length}/${result.total} PHONES RESET TO CAMERASCOPE DEFAULTS`);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'RESET CAMERASCOPE DEFAULTS';
+  }
+}
+
+async function syncAutomaticColor() {
+  const button = $('#syncAutoColorBtn');
+  const leaderId = $('#colorLeader').value;
+  if (!leaderId) return toast('SELECT AN ENABLED LEADER PHONE');
+  try {
+    button.disabled = true;
+    button.textContent = 'SAMPLING LEADER';
+    $('#autoColorDetail').textContent = 'WAITING FOR CAMERASCOPE AWB CONVERGENCE';
+    renderAutoColorProgress('searching');
+    const result = await api('/api/color-processing/follow-leader', {
+      method: 'POST',
+      body: JSON.stringify({ leaderId, timeoutMs: 8000 })
+    });
+    cfg.colorLeaderId = result.leader.id;
+    cfg.colorProcessing = result.configured;
+    renderColorControls(result.configured);
+    renderColorFleet(result);
+    renderAutoColorProgress('locked', result.sampling);
+    const matched = result.phones.filter(phone => phone.ok).length;
+    toast(`${matched}/${result.total} PHONES MATCHED TO ${result.leader.name}`);
+  } catch (error) {
+    renderAutoColorProgress('failed');
+    $('#autoColorDetail').textContent = error.message.toUpperCase();
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'SYNC AUTOMATIC COLOR';
+  }
 }
 
 function settings() {
@@ -97,7 +440,13 @@ function settings() {
       <label><input aria-label="ADB serial" data-p="serial" data-i="${index}" value="${esc(phone.serial || '')}"></label>
     </div>
   `).join('');
+  renderColorControls();
+  renderColorLeaderSelector();
+  renderAutoColorProgress('ready');
+  $('#autoColorDetail').textContent = 'READY';
+  switchSettingsTab('general');
   $('#settings').showModal();
+  loadColorFleet();
 }
 
 async function relaunchPhones() {
@@ -170,11 +519,13 @@ async function pollGateway() {
 
 async function save() {
   readCaptureControls();
+  try { readColorControls(); } catch (error) { toast(error.message); switchSettingsTab('color'); return; }
   cfg.pcIp = $('#pcIp').value.trim();
   cfg.outputRoot = $('#outputRoot').value.trim();
   cfg.cameraScopeRoot = $('#cameraScopeRoot').value.trim();
   cfg.pythonExecutable = $('#pythonExecutable').value.trim() || 'python';
   cfg.adbExecutable = $('#adbExecutable').value.trim() || 'adb';
+  cfg.colorLeaderId = $('#colorLeader').value || cfg.colorLeaderId;
   $$('[data-p]').forEach(element => {
     cfg.phones[Number(element.dataset.i)][element.dataset.p] = element.type === 'checkbox' ? element.checked : element.value.trim();
   });
@@ -198,7 +549,7 @@ async function run(mode, stayOnCapture = false) {
       compute: 'GAUSSIAN SPLAT COMPUTE STARTED', full: 'FULL WORKFLOW STARTED'
     };
     toast(messages[mode]);
-    if (!stayOnCapture) switchTab('process');
+    if (!stayOnCapture) switchTab('splatGen');
   } catch (error) {
     toast(error.message);
   }
@@ -261,9 +612,11 @@ async function loadSyncReview() {
     reviewData = await api('/api/sync-frames');
     reviewIndex = Math.min(reviewIndex, Math.max(0, (reviewData.frames?.length || 1) - 1));
     renderSyncReview();
+    renderTransferView();
   } catch (error) {
     reviewData = { frames: [], message: error.message };
     renderSyncReview();
+    renderTransferView();
     toast(error.message);
   }
 }
@@ -276,11 +629,12 @@ function showReviewFrame(index) {
 function switchTab(id) {
   $$('.tab').forEach(button => button.classList.toggle('active', button.dataset.tab === id));
   $$('.view').forEach(view => view.classList.toggle('active', view.id === id));
-  if (id === 'playback') {
+  if (id === 'splatReview') {
     resizeCanvas();
     if (!playbackLoaded) initPlayback();
   }
-  if (id === 'syncReview') loadSyncReview();
+  if (id === 'frameReview' || id === 'transfer') loadSyncReview();
+  if (id === 'calibSync') loadCharucoState();
 }
 
 function formatElapsed(seconds) {
@@ -295,6 +649,7 @@ function renderElapsed() {
   const end = job.completedAt ? new Date(job.completedAt).getTime() : Date.now();
   const start = job.startedAt ? new Date(job.startedAt).getTime() : end;
   $('#captureElapsed').textContent = formatElapsed(Math.max(0, (end - start) / 1000));
+  $('#dialogLogElapsed').textContent = $('#captureElapsed').textContent;
   $('#captureProgress').style.width = `${Math.max(0, Math.min(100, job.progress || 0))}%`;
 }
 
@@ -319,6 +674,72 @@ function renderCaptureMetrics() {
       <span class="${phone.ok ? 'sync-good' : 'sync-bad'}">${phone.ok ? 'COMPLETE' : esc(phone.error || 'FAILED')}</span>
     </div>
   `).join('');
+}
+
+function renderCalibrationView() {
+  const metrics = job?.captureMetrics;
+  const intervalNs = job?.authoritativeIntervalNs ?? metrics?.intervalNs;
+  $('#calibInterval').textContent = intervalNs == null ? 'AUTO' : `${(Number(intervalNs) / 1e6).toFixed(6)} ms`;
+  $('#calibMedian').textContent = nsMetric(metrics?.crossPhoneSpan?.medianNs);
+  $('#calibP95').textContent = nsMetric(metrics?.crossPhoneSpan?.p95Ns);
+  $('#calibMax').textContent = nsMetric(metrics?.crossPhoneSpan?.maxNs);
+  if ($('[data-calibration-tab="timing"]')?.classList.contains('active')) {
+    $('#syncIntervalState').textContent = intervalNs == null
+      ? 'Awaiting measured interval'
+      : `${String(job?.intervalSource || 'measured').toUpperCase()} timing interval in leader clock domain`;
+  }
+
+  const checks = job?.preflight?.length
+    ? job.preflight
+    : (metrics?.perPhone || []).map(phone => ({ host: phone.host, serial: phone.serial, ok: phone.ok, error: phone.error }));
+  const ready = checks.filter(check => check.ok).length;
+  $('#preflightCount').textContent = checks.length ? `${ready} / ${checks.length} READY` : 'NOT RUN';
+  $('#calibrationDevices').innerHTML = checks.length
+    ? checks.map(check => `<div class="diagnostic-row"><b>${esc(check.host || 'UNKNOWN DEVICE')}</b><span>${esc(check.serial || 'CameraScope')}</span><em class="${check.ok ? 'sync-good' : 'sync-bad'}">${check.ok ? 'READY' : esc(check.error || 'FAILED')}</em></div>`).join('')
+    : '<p class="empty-state">Run Sync Array to measure clocks and qualify the selected devices.</p>';
+
+  const syncIds = new Set(['preflight', 'clock_sync', 'phase_alignment']);
+  const workflow = (job?.workflow || []).filter(stage => syncIds.has(stage.id));
+  const stages = workflow.length ? workflow : [
+    { id: 'preflight', label: 'Preflight', status: 'pending' },
+    { id: 'clock_sync', label: 'Clock synchronization', status: 'pending' },
+    { id: 'phase_alignment', label: 'Phase alignment', status: 'pending' }
+  ];
+  const details = {
+    preflight: 'Verify CameraScope state and device connectivity',
+    clock_sync: 'Refresh leader-to-phone clock transforms',
+    phase_alignment: 'Measure interval and schedule a shared phase anchor'
+  };
+  $('#syncPipeline').innerHTML = stages.map((stage, index) => `<div class="sync-step ${esc(stage.status)} ${stage.status === 'complete' ? 'on' : ''}"><span>${String(index + 1).padStart(2, '0')}</span><div><strong>${esc(stage.label)}</strong><small>${esc(details[stage.id] || 'Array synchronization stage')}</small></div><b>${esc(String(stage.status).toUpperCase())}</b></div>`).join('');
+  const active = stages.find(stage => stage.status === 'running' || stage.status === 'failed');
+  $('#syncStageState').textContent = active ? String(active.status).toUpperCase() : stages.every(stage => stage.status === 'complete') ? 'COMPLETE' : 'IDLE';
+}
+
+function renderTransferView() {
+  const transfer = job?.transfer;
+  const completed = Number(transfer?.completed || 0);
+  const total = Number(transfer?.total || 0);
+  const failed = Array.isArray(transfer?.failed) ? transfer.failed.length : Number(transfer?.failed || 0);
+  const percent = total ? Math.round((completed / total) * 100) : 0;
+  const session = job?.session || reviewData?.session || '-';
+  $('#transferCompleted').textContent = `${completed} / ${total}`;
+  $('#transferFailed').textContent = failed.toLocaleString();
+  $('#transferSession').textContent = session;
+  $('#transferPercent').textContent = `${percent}%`;
+  $('#transferProgress').style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  $('#transferState').textContent = job?.state === 'running' && String(job?.phase || '').toLowerCase().includes('transfer')
+    ? job.phase
+    : total ? `${completed} of ${total} files ingested` : 'No transfer running';
+
+  const frameGroups = reviewData?.frames?.length || 0;
+  $('#transferDetail').innerHTML = total || frameGroups
+    ? [
+      ['SESSION DIRECTORY', session],
+      ['FILES INGESTED', `${completed} / ${total}`],
+      ['SYNCHRONIZED FRAME GROUPS', frameGroups.toLocaleString()],
+      ['TRANSFER FAILURES', failed ? `${failed} REQUIRES REVIEW` : 'NONE']
+    ].map(([label, value], index) => `<div class="transfer-row"><span>${esc(label)}</span><b class="${index === 3 && failed ? 'sync-bad' : ''}">${esc(value)}</b></div>`).join('')
+    : '<p class="empty-state">Start Transfer Files after capture to ingest the synchronized frame sequence.</p>';
 }
 
 function renderSplatProgress() {
@@ -354,12 +775,20 @@ function renderJob() {
   $('#sequenceCounts').textContent = job.sequenceSaved == null ? '- / -' : `${job.sequenceSaved} / ${job.sequenceDropped}${job.sequenceExpected ? ` / ${job.sequenceExpected} expected` : ''}`;
   $('#captureLogs').textContent = text;
   $('#captureLogs').scrollTop = $('#captureLogs').scrollHeight;
+  $('#dialogLogState').textContent = job.state.toUpperCase();
+  $('#dialogLogState').className = job.state.toLowerCase();
+  $('#dialogLogPhase').textContent = job.failure || job.phase;
+  $('#dialogProcessLogs').textContent = text;
+  $('#dialogProcessLogs').scrollTop = $('#dialogProcessLogs').scrollHeight;
   $('.capture-status').classList.toggle('complete', job.state === 'complete');
   $('.capture-status').classList.toggle('failed', job.state === 'failed');
   $$('#applyBtn,#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn').forEach(button => { button.disabled = job.state === 'running'; });
   $('#stopBtn').disabled = job.state !== 'running';
   initPipeline(job.workflow);
   renderCaptureMetrics();
+  renderCalibrationView();
+  renderCharucoState();
+  renderTransferView();
   renderCaptureControls();
   renderSplatProgress();
   renderElapsed();
@@ -495,7 +924,20 @@ async function boot() {
   $('#captureKind').value = 'yuv-jpeg';
   $$('.tab').forEach(button => { button.onclick = () => switchTab(button.dataset.tab); });
   $('#settingsBtn').onclick = settings;
+  $('#popoutLogBtn').onclick = popOutProcessLog;
+  $('#closeProcessLogBtn').onclick = () => $('#processLogDialog').close();
   $('#saveSettings').onclick = save;
+  $$('[data-settings-tab]').forEach(button => { button.onclick = () => switchSettingsTab(button.dataset.settingsTab); });
+  $$('[data-calibration-tab]').forEach(button => { button.onclick = () => switchCalibrationTab(button.dataset.calibrationTab); });
+  $('#startCharucoSessionBtn').onclick = startCharucoSession;
+  $('#captureCharucoPoseBtn').onclick = captureCharucoPose;
+  $('#finishCharucoSessionBtn').onclick = finishCharucoSession;
+  $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.oninput = updateCharucoSummary; });
+  $('#refreshColorBtn').onclick = loadColorFleet;
+  $('#applyColorBtn').onclick = applyColorFleet;
+  $('#resetColorBtn').onclick = resetColorFleet;
+  $('#syncAutoColorBtn').onclick = syncAutomaticColor;
+  for (const id of ['awbMode', 'colorCorrectionMode', 'tonemapMode']) $(`#${id}`).onchange = updateColorControlVisibility;
   $('#gatewayBtn').onclick = startGateway;
   $('#wakeBtn').onclick = relaunchPhones;
   $('#cameraFacing').onchange = changeCamera;
@@ -511,10 +953,18 @@ async function boot() {
   $('#reviewNext').onclick = () => showReviewFrame(reviewIndex + 1);
   $('#reviewScrubber').oninput = event => showReviewFrame(Number(event.target.value));
   window.addEventListener('keydown', event => {
-    if (!$('#syncReview').classList.contains('active')) return;
+    if (!$('#frameReview').classList.contains('active')) return;
     if (event.key === 'ArrowLeft' && reviewIndex > 0) showReviewFrame(reviewIndex - 1);
     if (event.key === 'ArrowRight' && reviewIndex < (reviewData.frames?.length || 0) - 1) showReviewFrame(reviewIndex + 1);
   });
+  $('#sessionPrefix').oninput = event => {
+    $('#capturePlanSession').textContent = event.target.value.trim() || 'multi-phone-splat';
+  };
+  $('#frameCountInput').oninput = event => {
+    const frames = Math.max(1, Math.min(300, Number(event.target.value) || 1));
+    $('#capturePlanFrames').textContent = frames;
+    $('#capturePlanExpected').textContent = (selectedPhoneCount() * frames).toLocaleString();
+  };
   $$('[data-step]').forEach(button => {
     button.onclick = () => {
       const key = button.dataset.step;
@@ -537,8 +987,11 @@ async function boot() {
     } catch {}
   }, 800);
   setInterval(renderElapsed, 100);
+  await loadSyncReview();
+  await loadCharucoState();
   await pollSplatProgress();
   setInterval(pollSplatProgress, 1500);
+  setInterval(loadCharucoState, 2000);
   try {
     const gateway = await api('/api/gateway');
     if (gateway.running) {

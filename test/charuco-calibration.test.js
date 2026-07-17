@@ -1,0 +1,49 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  DEFAULT_CHARUCO,
+  completeSession,
+  createSession,
+  loadLatestSession,
+  recordPose,
+  validateCharucoConfig
+} = require('../lib/charuco-calibration');
+
+const phones = [
+  { id: 'cam-1', name: 'CAM 01', serial: 'SERIAL-1', ip: '192.168.50.101' },
+  { id: 'cam-8', name: 'CAM 08', serial: 'SERIAL-8', ip: '192.168.1.100' }
+];
+
+test('default ChArUco profile matches the physical EXP LAB board', () => {
+  assert.deepEqual(DEFAULT_CHARUCO, {
+    squaresX: 8,
+    squaresY: 11,
+    squareLengthM: 0.067,
+    markerLengthM: 0.05,
+    dictionaryName: 'DICT_4X4_50',
+    framesPerPose: 5,
+    referenceCameraId: 'cam-1'
+  });
+  assert.throws(() => validateCharucoConfig({ markerLengthM: 0.067 }), /smaller than squareLengthM/);
+});
+
+test('capture sessions preserve board geometry, stable camera IDs, and poses', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-session-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const created = createSession(root, 'captures', DEFAULT_CHARUCO, phones);
+  assert.equal(created.status, 'collecting');
+  assert.deepEqual(created.cameras.map(camera => camera.id), ['cam-1', 'cam-8']);
+
+  const captured = recordPose(root, 'captures', { status: 'captured', imageCount: 10, frameSessionId: 'pose-001' });
+  assert.equal(captured.poses.length, 1);
+  assert.equal(captured.poses[0].index, 1);
+
+  const completed = completeSession(root, 'captures');
+  assert.equal(completed.status, 'captured');
+  assert.equal(loadLatestSession(root, 'captures').poses[0].frameSessionId, 'pose-001');
+});

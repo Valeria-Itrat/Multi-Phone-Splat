@@ -6,7 +6,8 @@ const {
   buildCaptureSequenceArgs,
   buildSyncArgs,
   parseCliJson,
-  selectedPhones
+  selectedPhones,
+  stableCameraId
 } = require('../lib/camerascope-capture');
 
 const phones = Array.from({ length: 8 }, (_, index) => ({
@@ -95,4 +96,8 @@ test('phone selection is configuration-driven', () => {
   const selected = selectedPhones({ phones: inventory });
   assert.equal(selected.length, 7);
   assert.equal(selected.some(phone => phone.ip === '192.168.50.105'), false);
+});
+
+test('camera folder identity remains stable when an IP address changes', () => {
+  assert.equal(stableCameraId({ id: 'cam-8', ip: '192.168.1.100' }), 'cam-8');
 });

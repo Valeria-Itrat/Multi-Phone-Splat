@@ -3,94 +3,400 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>SPLAT//CONTROL</title>
-  <link rel="stylesheet" href="/styles.css">
-  <link rel="stylesheet" href="/gateway.css">
-  <link rel="stylesheet" href="/controls.css">
-  <link rel="stylesheet" href="/viewer.css">
+  <title>Synced Splat Control | Rice EXP LAB</title>
+  <link rel="stylesheet" href="/styles.css?v=0.2">
+  <link rel="stylesheet" href="/gateway.css?v=0.1.1">
+  <link rel="stylesheet" href="/controls.css?v=0.1.2">
+  <link rel="stylesheet" href="/viewer.css?v=0.1.1">
 </head>
 <body>
-  <div class="grid-bg"></div>
-  <header>
-    <div class="brand"><span class="brandmark">S//</span><div><strong>SPLAT<span>//</span>CONTROL</strong><small>MULTI-CAMERA VOLUMETRIC SYSTEM</small></div></div>
-    <div class="sys"><i></i> SYSTEM ONLINE <span id="clock">00:00:00</span></div>
+  <header class="topbar">
+    <div class="rice-brand">
+      <img src="/assets/rice-university-horizontal-blue.svg" alt="Rice University">
+      <span class="brand-divider" aria-hidden="true"></span>
+      <strong>EXP LAB</strong>
+    </div>
+    <div class="product-title">
+      <strong>SYNCED SPLAT CONTROL</strong>
+      <span>MULTI-CAMERA VOLUMETRIC SYSTEM</span>
+    </div>
+    <div class="global-system">
+      <span class="system-state"><i></i>SYSTEM ONLINE</span>
+      <time id="clock">00:00:00</time>
+      <span class="version-label">VERSION 0.2</span>
+    </div>
   </header>
-  <main>
-    <section class="hero"><div><p class="eyebrow">CAMERASCOPE ARRAY / 4D RECONSTRUCTION</p><h1>Phase-aligned capture</h1><p class="lead">Schedule every selected phone against one shared sensor-time anchor, transfer exact reported frames, and reconstruct the sequence.</p></div><div class="array-count"><strong id="selectedCount">8</strong><span>PHONES SELECTED</span></div></section>
-    <nav>
-      <button class="tab active" data-tab="capture">01 / CAPTURE ARRAY</button>
-      <button class="tab" data-tab="syncReview">02 / SYNC REVIEW</button>
-      <button class="tab" data-tab="process">03 / PIPELINE</button>
-      <button class="tab" data-tab="playback">04 / 4D PLAYBACK</button>
-      <button class="ghost" id="settingsBtn">CONFIG</button>
-    </nav>
 
-    <section id="capture" class="view active">
-      <div class="section-head"><div><span>LIVE ARRAY</span><h2>Camera preview</h2></div><div class="preview-status"><button class="gateway-btn" id="gatewayBtn">START PREVIEW GATEWAY</button><div class="legend"><i></i><span id="onlineCount">8 cameras configured</span></div></div></div>
-      <div id="cameraGrid" class="camera-grid"></div>
+  <nav class="workflow-tabs" aria-label="Workflow stages">
+    <button class="tab active" data-tab="devices"><span>01</span>DEVICES</button>
+    <button class="tab" data-tab="calibSync"><span>02</span>CALIB / SYNC</button>
+    <button class="tab" data-tab="capture"><span>03</span>CAPTURE</button>
+    <button class="tab" data-tab="transfer"><span>04</span>TRANSFER</button>
+    <button class="tab" data-tab="frameReview"><span>05</span>FRAME REVIEW</button>
+    <button class="tab" data-tab="splatGen"><span>06</span>SPLAT GEN</button>
+    <button class="tab" data-tab="splatReview"><span>07</span>SPLAT REVIEW</button>
+  </nav>
 
-      <div class="sequence-config">
-        <label>SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
-        <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
-        <label>JPEG QUALITY<input id="jpegQualityInput" type="number" min="1" max="100" value="90"></label>
-        <label>CAPTURE INTERVAL<strong id="intervalDisplay">AUTO / MEASURED</strong></label>
-        <label class="toggle-label"><input id="alignBeforeCapture" type="checkbox" checked><span>ALIGN BEFORE CAPTURE</span></label>
-        <label class="toggle-label"><input id="wakeBeforeCapture" type="checkbox"><span>WAKE / RELAUNCH FIRST</span></label>
-      </div>
-
-      <div class="control-deck">
-        <div class="params">
-          <label>CAMERA<div><select id="cameraFacing"><option value="rear">REAR</option><option value="front">FRONT</option></select></div></label>
-          <label>FORMAT<div><select id="captureKind"><option value="yuv-jpeg">SYNC JPG SEQUENCE</option></select></div></label>
-          <label>EXPOSURE TIME<div><button data-step="exposureMs" data-dir="-1">-</button><strong id="exposureMs">8.0</strong><span>ms</span><button data-step="exposureMs" data-dir="1">+</button></div></label>
-          <label>ISO<div><button data-step="iso" data-dir="-1">-</button><strong id="iso">100</strong><button data-step="iso" data-dir="1">+</button></div></label>
-          <label>FRAME RATE<div><button data-step="frameRate" data-dir="-1">-</button><strong id="frameRate">30</strong><span>fps</span><button data-step="frameRate" data-dir="1">+</button></div></label>
+  <div class="app-shell">
+    <main class="workspace">
+      <section id="devices" class="view active">
+        <div class="view-heading">
+          <div><span class="kicker">ARRAY MANAGEMENT</span><h1>Devices</h1></div>
+          <div class="heading-tools">
+            <span class="live-readout"><i></i><b id="onlineCount">0 selected / 0 configured</b></span>
+            <button class="secondary-button" id="gatewayBtn">START PREVIEW GATEWAY</button>
+          </div>
         </div>
-        <div class="actions">
-          <button class="wake" id="wakeBtn">WAKE + RESTART APPS</button>
-          <button class="sync" id="applyBtn">APPLY CONFIG</button>
-          <button class="sync" id="syncBtn">SYNC ARRAY</button>
-          <button class="capture" id="captureBtn"><span class="rec"></span>START PHASE CAPTURE</button>
-          <button class="transfer" id="transferBtn">TRANSFER FILES</button>
-          <button class="compute" id="computeBtn">COMPUTE SPLATS</button>
-          <button class="stop" id="stopBtn" disabled>STOP</button>
+        <div class="summary-strip device-summary">
+          <div><span>SELECTED PHONES</span><strong id="selectedCount">0</strong></div>
+          <div><span>PREVIEW TRANSPORT</span><strong>WEBRTC</strong></div>
+          <div><span>CAPTURE FORMAT</span><strong>SYNC JPEG</strong></div>
+          <div><span>ARRAY MODE</span><strong>PHASE ALIGNED</strong></div>
         </div>
-      </div>
-
-      <div class="capture-status">
-        <div class="status-top"><div><span>CAPTURE STATUS</span><strong id="capturePhase">Ready</strong></div><div class="status-time"><span>ELAPSED</span><strong id="captureElapsed">00:00.0</strong></div><div class="status-time"><span>SAVED / DROPPED</span><strong id="sequenceCounts">- / -</strong></div><div class="status-time splat-count"><span>SPLATTED FRAMES</span><strong id="splatCounts">- / -</strong></div><span id="captureJobState">IDLE</span></div>
-        <div class="status-track"><i id="captureProgress"></i></div>
-        <pre id="captureLogs">Ready for configuration or synchronization.</pre>
-      </div>
-
-      <section class="capture-metrics" id="captureMetrics" hidden>
-        <div class="metrics-summary">
-          <div><span>INTERVAL</span><strong id="metricInterval">-</strong></div>
-          <div><span>MEDIAN SPAN</span><strong id="metricMedian">-</strong></div>
-          <div><span>P95 SPAN</span><strong id="metricP95">-</strong></div>
-          <div><span>MAX SPAN</span><strong id="metricMax">-</strong></div>
-        </div>
-        <div class="phone-metrics-head"><span>PHONE</span><span>SAVED</span><span>DROPPED</span><span>OBSERVED INTERVAL</span><span>STATUS</span></div>
-        <div id="phoneMetrics"></div>
-        <p>Software timestamp alignment from Camera2 SENSOR_TIMESTAMP in the CameraScope leader domain.</p>
+        <div id="cameraGrid" class="camera-grid"></div>
       </section>
-    </section>
 
-    <section id="syncReview" class="view">
-      <div class="section-head"><div><span>TRANSFERRED FRAME DATA</span><h2>Visual sync review</h2></div><button class="ghost review-refresh" id="refreshReview">REFRESH FRAMES</button></div>
-      <div class="review-toolbar"><button id="reviewPrev">PREVIOUS</button><div class="review-position"><strong id="reviewPosition">NO FRAMES</strong><span id="reviewSession">Transfer a capture to begin review</span></div><div class="review-metric"><span>GROUP LEADER NS</span><strong id="reviewLeader">-</strong></div><div class="review-metric"><span>DEVICE SPREAD</span><strong id="reviewSpread">-</strong></div><button id="reviewNext">NEXT</button></div>
-      <input class="review-scrubber" type="range" id="reviewScrubber" min="0" max="0" value="0" aria-label="Synchronized frame index">
-      <div class="sync-review-grid" id="syncReviewGrid"><div class="review-empty">No synchronized frame folders found yet.</div></div>
-    </section>
+      <section id="calibSync" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">ARRAY GEOMETRY + TIMING</span><h1>Calibration and synchronization</h1></div>
+          <span class="view-context" id="syncIntervalState">Awaiting measured interval</span>
+        </div>
+        <nav class="calibration-tabs" aria-label="Calibration sections">
+          <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
+          <button data-calibration-tab="timing">TEMPORAL SYNC</button>
+          <button data-calibration-tab="results">CALIBRATION RESULTS</button>
+        </nav>
 
-    <section id="process" class="view"><div class="section-head"><div><span>WORKFLOW</span><h2>Capture and reconstruction pipeline</h2></div><button class="capture compact" id="fullRunBtn">RUN FULL PIPELINE</button></div><div class="pipeline" id="pipeline"></div><div class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span id="jobState">IDLE</span></div><pre id="logs">Ready for capture workflow.</pre></div></section>
+        <div class="calibration-panel active" data-calibration-panel="charuco">
+          <div class="summary-strip charuco-summary">
+            <div><span>BOARD GRID</span><strong id="charucoGrid">8 x 11</strong></div>
+            <div><span>SQUARE</span><strong id="charucoSquare">67 mm</strong></div>
+            <div><span>MARKER</span><strong id="charucoMarker">50 mm</strong></div>
+            <div><span>DICTIONARY</span><strong id="charucoDictionary">4X4 50</strong></div>
+          </div>
+          <div class="charuco-workbench">
+            <section class="tool-panel charuco-controls">
+              <div class="panel-heading"><div><span>ACQUISITION PROFILE</span><h2>ChArUco board</h2></div><b id="charucoSessionStatus">NO SESSION</b></div>
+              <div class="charuco-fields">
+                <label>COLUMNS<input id="charucoSquaresX" type="number" min="3" max="30" value="8"></label>
+                <label>ROWS<input id="charucoSquaresY" type="number" min="3" max="30" value="11"></label>
+                <label>SQUARE LENGTH (M)<input id="charucoSquareLength" type="number" min="0.001" max="2" step="0.001" value="0.067"></label>
+                <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
+                <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
+                <label>REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
+                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" min="1" max="10" value="5"></label>
+              </div>
+              <div class="charuco-actions">
+                <button id="startCharucoSessionBtn">NEW SESSION</button>
+                <button class="primary-action" id="captureCharucoPoseBtn" disabled>CAPTURE SYNCHRONIZED POSE</button>
+                <button id="finishCharucoSessionBtn" disabled>FINISH CAPTURE SESSION</button>
+              </div>
+            </section>
+            <section class="tool-panel charuco-session">
+              <div class="panel-heading"><div><span>SESSION PROGRESS</span><h2 id="charucoSessionId">Awaiting session</h2></div><b id="charucoPoseCount">0 POSES</b></div>
+              <div class="charuco-session-metrics">
+                <div><span>SELECTED CAMERAS</span><strong id="charucoCameraCount">0</strong></div>
+                <div><span>CAPTURED IMAGES</span><strong id="charucoImageCount">0</strong></div>
+                <div><span>NEXT POSE</span><strong id="charucoNextPose">001</strong></div>
+              </div>
+              <div class="charuco-pose-list" id="charucoPoseList"><p class="empty-state">No synchronized ChArUco poses captured.</p></div>
+            </section>
+          </div>
+        </div>
 
-    <section id="playback" class="view"><div class="section-head"><div><span>VOLUMETRIC OUTPUT</span><h2>4D Gaussian playback</h2></div><div class="playback-tools"><label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label><button id="refreshSplats" title="Discover new splat sessions">REFRESH</button><div class="legend"><i></i><span id="frameCount">0 splat frames ready</span></div></div></div><div class="player"><canvas id="splatCanvas"></canvas><div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div><div class="viewer-empty" id="viewerEmpty">SELECT OR GENERATE A SPLAT SESSION</div><div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM</div></div><div class="timeline"><button id="playBtn">PLAY</button><span id="currentTime">00:00.000</span><input type="range" id="timeline" min="0" max="0" value="0" aria-label="Splat frame index"><span id="totalTime">00:00.000</span><button id="resetViewBtn" title="Reset view">RESET</button></div></section>
-  </main>
+        <div class="calibration-panel" data-calibration-panel="timing">
+          <div class="summary-strip">
+            <div><span>AUTHORITATIVE INTERVAL</span><strong id="calibInterval">AUTO</strong></div>
+            <div><span>MEDIAN DEVICE SPAN</span><strong id="calibMedian">-</strong></div>
+            <div><span>P95 DEVICE SPAN</span><strong id="calibP95">-</strong></div>
+            <div><span>MAX DEVICE SPAN</span><strong id="calibMax">-</strong></div>
+          </div>
+          <div class="workbench-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>DEVICE READINESS</span><h2>Preflight checks</h2></div><b id="preflightCount">NOT RUN</b></div>
+              <div class="diagnostic-list" id="calibrationDevices"><p class="empty-state">Run Sync Array to measure clocks and qualify the selected devices.</p></div>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>ALIGNMENT WORKFLOW</span><h2>Synchronization stages</h2></div><b id="syncStageState">IDLE</b></div>
+              <div class="sync-pipeline" id="syncPipeline"></div>
+            </section>
+          </div>
+        </div>
 
-  <dialog id="settings"><form method="dialog"><div class="modal-head"><div><span>ARRAY CONFIGURATION</span><h2>System settings</h2></div><button value="cancel">X</button></div><label>PC IP ADDRESS<input id="pcIp" placeholder="192.168.50.10"></label><label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label><label>CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label><label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label><label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label><div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div><div id="phoneSettings"></div><button type="button" class="capture" id="saveSettings">SAVE CONFIGURATION</button></form></dialog>
+        <div class="calibration-panel" data-calibration-panel="results">
+          <section class="tool-panel calibration-placeholder">
+            <div class="panel-heading"><div><span>GEOMETRIC SOLUTION</span><h2>Intrinsics and rig poses</h2></div><b>CAPTURE FIRST</b></div>
+            <p class="empty-state">No solved calibration profile is available.</p>
+          </section>
+        </div>
+      </section>
+
+      <section id="capture" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">SEQUENCE ACQUISITION</span><h1>Capture</h1></div>
+          <span class="view-context" id="capturePlanState">Ready to arm array</span>
+        </div>
+        <div class="summary-strip">
+          <div><span>SESSION</span><strong id="capturePlanSession">multi-phone-splat</strong></div>
+          <div><span>FRAMES / PHONE</span><strong id="capturePlanFrames">90</strong></div>
+          <div><span>SELECTED DEVICES</span><strong id="capturePlanPhones">0</strong></div>
+          <div><span>EXPECTED IMAGES</span><strong id="capturePlanExpected">0</strong></div>
+        </div>
+        <section class="capture-metrics" id="captureMetrics" hidden>
+          <div class="panel-heading"><div><span>CAPTURE RESULT</span><h2>Phase alignment metrics</h2></div></div>
+          <div class="metrics-summary">
+            <div><span>INTERVAL</span><strong id="metricInterval">-</strong></div>
+            <div><span>MEDIAN SPAN</span><strong id="metricMedian">-</strong></div>
+            <div><span>P95 SPAN</span><strong id="metricP95">-</strong></div>
+            <div><span>MAX SPAN</span><strong id="metricMax">-</strong></div>
+          </div>
+          <div class="phone-metrics-head"><span>PHONE</span><span>SAVED</span><span>DROPPED</span><span>OBSERVED INTERVAL</span><span>STATUS</span></div>
+          <div id="phoneMetrics"></div>
+          <p>Camera2 sensor timestamps are aligned in the CameraScope leader clock domain.</p>
+        </section>
+        <section class="capture-ready" id="captureReady">
+          <div class="capture-reticle" aria-hidden="true"><span></span></div>
+          <strong>ARRAY READY</strong>
+          <p>Capture settings and array commands remain available in the operator rail.</p>
+        </section>
+      </section>
+
+      <section id="transfer" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">DATA INGEST</span><h1>Transfer</h1></div>
+          <span class="view-context" id="transferState">No transfer running</span>
+        </div>
+        <div class="summary-strip">
+          <div><span>COMPLETED</span><strong id="transferCompleted">0 / 0</strong></div>
+          <div><span>FAILED</span><strong id="transferFailed">0</strong></div>
+          <div><span>SESSION</span><strong id="transferSession">-</strong></div>
+          <div><span>DESTINATION</span><strong>WORKSTATION</strong></div>
+        </div>
+        <section class="tool-panel transfer-panel">
+          <div class="panel-heading"><div><span>ADB INGEST QUEUE</span><h2>Transferred capture data</h2></div><b id="transferPercent">0%</b></div>
+          <div class="large-progress"><i id="transferProgress"></i></div>
+          <div class="transfer-detail" id="transferDetail"><p class="empty-state">Start Transfer Files after capture to ingest the synchronized frame sequence.</p></div>
+        </section>
+      </section>
+
+      <section id="frameReview" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">TRANSFERRED FRAME DATA</span><h1>Frame review</h1></div>
+          <button class="secondary-button" id="refreshReview">REFRESH FRAMES</button>
+        </div>
+        <div class="review-toolbar">
+          <button id="reviewPrev">PREVIOUS</button>
+          <div class="review-position"><strong id="reviewPosition">NO FRAMES</strong><span id="reviewSession">Transfer a capture to begin review</span></div>
+          <div class="review-metric"><span>GROUP LEADER NS</span><strong id="reviewLeader">-</strong></div>
+          <div class="review-metric"><span>DEVICE SPREAD</span><strong id="reviewSpread">-</strong></div>
+          <button id="reviewNext">NEXT</button>
+        </div>
+        <input class="review-scrubber" type="range" id="reviewScrubber" min="0" max="0" value="0" aria-label="Synchronized frame index">
+        <div class="sync-review-grid" id="syncReviewGrid"><div class="review-empty">No synchronized frame folders found yet.</div></div>
+      </section>
+
+      <section id="splatGen" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">RECONSTRUCTION WORKFLOW</span><h1>Splat generation</h1></div>
+          <span class="view-context" id="jobState">IDLE</span>
+        </div>
+        <div class="pipeline" id="pipeline"></div>
+        <section class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span>DEPTH ANYTHING 3 / 4DGS</span></div><pre id="logs">Ready for capture workflow.</pre></section>
+      </section>
+
+      <section id="splatReview" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">VOLUMETRIC OUTPUT</span><h1>Splat review</h1></div>
+          <div class="playback-tools">
+            <label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label>
+            <button id="refreshSplats" title="Discover new splat sessions">REFRESH</button>
+            <span class="live-readout"><i></i><b id="frameCount">0 splat frames ready</b></span>
+          </div>
+        </div>
+        <div class="player">
+          <canvas id="splatCanvas"></canvas>
+          <div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div>
+          <div class="viewer-empty" id="viewerEmpty">SELECT OR GENERATE A SPLAT SESSION</div>
+          <div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM</div>
+        </div>
+        <div class="timeline"><button id="playBtn">PLAY</button><span id="currentTime">00:00.000</span><input type="range" id="timeline" min="0" max="0" value="0" aria-label="Splat frame index"><span id="totalTime">00:00.000</span><button id="resetViewBtn" title="Reset view">RESET</button></div>
+      </section>
+    </main>
+
+    <aside class="operator-rail" aria-label="Persistent array controls">
+      <section class="rail-section capture-status">
+        <div class="rail-heading"><div><span>ARRAY STATUS</span><strong id="capturePhase">Ready</strong></div><b id="captureJobState">IDLE</b></div>
+        <div class="status-grid">
+          <div><span>ELAPSED</span><strong id="captureElapsed">00:00.0</strong></div>
+          <div><span>SAVED / DROPPED</span><strong id="sequenceCounts">- / -</strong></div>
+          <div><span>SPLATTED FRAMES</span><strong id="splatCounts">- / -</strong></div>
+          <div><span>INTERVAL</span><strong id="intervalDisplay">AUTO / MEASURED</strong></div>
+        </div>
+        <div class="status-track"><i id="captureProgress"></i></div>
+      </section>
+
+      <section class="rail-section control-panel">
+        <div class="rail-heading"><div><span>CONTROL PANEL</span><strong>Capture configuration</strong></div><button class="config-button" id="settingsBtn">SYSTEM CONFIG</button></div>
+        <div class="field-grid">
+          <label class="wide">SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
+          <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
+          <label>JPEG QUALITY<input id="jpegQualityInput" type="number" min="1" max="100" value="90"></label>
+          <label>CAMERA<select id="cameraFacing"><option value="rear">REAR</option><option value="front">FRONT</option></select></label>
+          <label>FORMAT<select id="captureKind"><option value="yuv-jpeg">SYNC JPEG</option></select></label>
+        </div>
+        <div class="parameter-grid">
+          <label>EXPOSURE TIME<div><button data-step="exposureMs" data-dir="-1" aria-label="Decrease exposure">-</button><strong id="exposureMs">8.0</strong><span>ms</span><button data-step="exposureMs" data-dir="1" aria-label="Increase exposure">+</button></div></label>
+          <label>ISO<div><button data-step="iso" data-dir="-1" aria-label="Decrease ISO">-</button><strong id="iso">100</strong><button data-step="iso" data-dir="1" aria-label="Increase ISO">+</button></div></label>
+          <label>FRAME RATE<div><button data-step="frameRate" data-dir="-1" aria-label="Decrease frame rate">-</button><strong id="frameRate">30</strong><span>fps</span><button data-step="frameRate" data-dir="1" aria-label="Increase frame rate">+</button></div></label>
+        </div>
+        <div class="toggle-grid">
+          <label><input id="alignBeforeCapture" type="checkbox" checked><span>ALIGN BEFORE CAPTURE</span></label>
+          <label><input id="wakeBeforeCapture" type="checkbox"><span>WAKE / RELAUNCH FIRST</span></label>
+        </div>
+      </section>
+
+      <section class="rail-section action-panel">
+        <div class="rail-heading"><div><span>ARRAY COMMANDS</span><strong>Operator actions</strong></div></div>
+        <div class="action-grid">
+          <button id="wakeBtn">WAKE + RESTART</button>
+          <button id="applyBtn">APPLY CONFIG</button>
+          <button id="syncBtn">SYNC ARRAY</button>
+          <button id="transferBtn">TRANSFER FILES</button>
+          <button id="captureBtn" class="primary-action"><span class="rec"></span>START PHASE CAPTURE</button>
+          <button id="computeBtn">COMPUTE SPLATS</button>
+          <button id="fullRunBtn">RUN FULL PIPELINE</button>
+          <button id="stopBtn" class="stop-action" disabled>STOP WORKFLOW</button>
+        </div>
+      </section>
+
+      <section class="rail-section rail-log">
+        <div class="rail-heading"><div><span>RECENT ACTIVITY</span><strong>Process log</strong></div><button class="log-popout" id="popoutLogBtn" title="Open process log in a subwindow">POP OUT</button></div>
+        <pre id="captureLogs">Ready for configuration or synchronization.</pre>
+      </section>
+    </aside>
+  </div>
+
+  <dialog id="processLogDialog" class="process-log-dialog">
+    <div class="process-log-window">
+      <header>
+        <div><span>RECENT ACTIVITY</span><h2>Process log</h2></div>
+        <div class="process-log-window-actions">
+          <a href="/process-log.html" target="_blank" rel="noopener">OPEN SEPARATELY</a>
+          <button id="closeProcessLogBtn" aria-label="Close process log">X</button>
+        </div>
+      </header>
+      <div class="process-log-status">
+        <div><span>WORKFLOW STATE</span><strong id="dialogLogState">IDLE</strong></div>
+        <div><span>CURRENT PHASE</span><strong id="dialogLogPhase">Ready</strong></div>
+        <div><span>ELAPSED</span><strong id="dialogLogElapsed">00:00.0</strong></div>
+        <b>VERSION 0.2</b>
+      </div>
+      <pre id="dialogProcessLogs">Ready for configuration or synchronization.</pre>
+    </div>
+  </dialog>
+
+  <dialog id="settings">
+    <form method="dialog">
+      <div class="modal-head"><div><span>ARRAY CONFIGURATION</span><h2>System settings</h2></div><button value="cancel" aria-label="Close settings">X</button></div>
+      <nav class="settings-tabs" aria-label="Configuration sections">
+        <button type="button" class="active" data-settings-tab="general">GENERAL</button>
+        <button type="button" data-settings-tab="color">COLOR PROCESSING</button>
+        <button type="button" data-settings-tab="devices">DEVICES</button>
+      </nav>
+
+      <section class="settings-panel active" data-settings-panel="general">
+        <div class="settings-section-head"><div><span>WORKSTATION</span><h3>System paths and networking</h3></div></div>
+        <div class="settings-field-grid">
+          <label>PC IP ADDRESS<input id="pcIp" placeholder="192.168.50.10"></label>
+          <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
+          <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
+          <label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label>
+          <label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label>
+        </div>
+      </section>
+
+      <section class="settings-panel color-settings-panel" data-settings-panel="color">
+        <div class="color-fleet-head">
+          <div><span>SELECTED PHONE STATE</span><h3>Camera2 color processing</h3><p>Requested state and latest fleet verification.</p></div>
+          <div><b id="colorFleetStatus">NOT READ</b><button type="button" id="refreshColorBtn">READ SELECTED PHONES</button></div>
+        </div>
+
+        <section class="auto-color-panel">
+          <div class="auto-color-heading"><span>AUTO COLOR SNAPSHOT</span><h3>Leader / follower match</h3></div>
+          <label>LEADER CAMERA<select id="colorLeader"></select></label>
+          <button type="button" class="primary-action" id="syncAutoColorBtn">SYNC AUTOMATIC COLOR</button>
+          <div class="auto-color-progress" aria-label="Automatic color status">
+            <b id="autoColorSearching">01 SEARCHING</b><b id="autoColorConverged">02 CONVERGED</b><b id="autoColorLocked">03 LOCKED</b>
+          </div>
+          <output id="autoColorDetail">READY</output>
+        </section>
+
+        <div class="color-mode-grid">
+          <label>AUTO WHITE BALANCE<select id="awbMode"><option>OFF</option><option>AUTO</option><option>INCANDESCENT</option><option>FLUORESCENT</option><option>WARM_FLUORESCENT</option><option>DAYLIGHT</option><option>CLOUDY_DAYLIGHT</option><option>TWILIGHT</option><option>SHADE</option></select></label>
+          <label>COLOR CORRECTION<select id="colorCorrectionMode"><option>TRANSFORM_MATRIX</option><option>FAST</option><option>HIGH_QUALITY</option></select></label>
+          <label>TONE MAPPING<select id="tonemapMode"><option>CONTRAST_CURVE</option><option>FAST</option><option>HIGH_QUALITY</option><option>GAMMA_VALUE</option><option>PRESET_CURVE</option></select></label>
+        </div>
+
+        <section class="color-control-group" id="manualWhiteBalanceGroup">
+          <div class="settings-section-head"><div><span>MANUAL WHITE BALANCE</span><h3>Channel gains</h3></div><small>Red / green-even / green-odd / blue, range 0-16</small></div>
+          <div class="gain-grid">
+            <label>RED<input id="wbGainR" type="number" min="0" max="16" step="0.1"></label>
+            <label>GREEN EVEN<input id="wbGainGEven" type="number" min="0" max="16" step="0.1"></label>
+            <label>GREEN ODD<input id="wbGainGOdd" type="number" min="0" max="16" step="0.1"></label>
+            <label>BLUE<input id="wbGainB" type="number" min="0" max="16" step="0.1"></label>
+          </div>
+        </section>
+
+        <section class="color-control-group" id="colorMatrixGroup">
+          <div class="settings-section-head"><div><span>COLOR CORRECTION</span><h3>3 x 3 transform matrix</h3></div><small>Row-major values, range -100 to 100</small></div>
+          <div class="matrix-grid">
+            <input id="colorMatrix0" aria-label="Color matrix row 1 column 1" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix1" aria-label="Color matrix row 1 column 2" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix2" aria-label="Color matrix row 1 column 3" type="number" min="-100" max="100" step="0.01">
+            <input id="colorMatrix3" aria-label="Color matrix row 2 column 1" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix4" aria-label="Color matrix row 2 column 2" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix5" aria-label="Color matrix row 2 column 3" type="number" min="-100" max="100" step="0.01">
+            <input id="colorMatrix6" aria-label="Color matrix row 3 column 1" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix7" aria-label="Color matrix row 3 column 2" type="number" min="-100" max="100" step="0.01"><input id="colorMatrix8" aria-label="Color matrix row 3 column 3" type="number" min="-100" max="100" step="0.01">
+          </div>
+        </section>
+
+        <section class="color-control-group" id="tonemapCurveGroup">
+          <div class="settings-section-head"><div><span>CONTRAST CURVES</span><h3>Channel x,y point pairs</h3></div><small>Values 0-1; x starts at 0, ends at 1, and increases strictly</small></div>
+          <div class="curve-grid">
+            <label>RED CURVE<input id="tonemapCurveRed" placeholder="0, 0, 1, 1"></label>
+            <label>GREEN CURVE<input id="tonemapCurveGreen" placeholder="0, 0, 1, 1"></label>
+            <label>BLUE CURVE<input id="tonemapCurveBlue" placeholder="0, 0, 1, 1"></label>
+          </div>
+        </section>
+
+        <section class="color-control-group compact-color-group" id="tonemapGammaGroup">
+          <label>TONEMAP GAMMA<input id="tonemapGamma" type="number" min="1" max="5" step="0.1"></label>
+        </section>
+        <section class="color-control-group compact-color-group" id="tonemapPresetGroup">
+          <label>TONEMAP PRESET<select id="tonemapPreset"><option>SRGB</option><option>REC709</option></select></label>
+        </section>
+
+        <div class="processing-mode-grid">
+          <label>NOISE REDUCTION<select id="noiseReductionMode"><option>OFF</option><option>FAST</option><option>HIGH_QUALITY</option><option>MINIMAL</option><option>ZERO_SHUTTER_LAG</option></select></label>
+          <label>EDGE ENHANCEMENT<select id="edgeMode"><option>OFF</option><option>FAST</option><option>HIGH_QUALITY</option><option>ZERO_SHUTTER_LAG</option></select></label>
+          <label>HOT-PIXEL CORRECTION<select id="hotPixelMode"><option>OFF</option><option>FAST</option><option>HIGH_QUALITY</option></select></label>
+          <label>LENS SHADING<select id="shadingMode"><option>OFF</option><option>FAST</option><option>HIGH_QUALITY</option></select></label>
+        </div>
+
+        <div class="color-phone-results" id="colorPhoneResults"><p>Read selected phones to compare their requested color state.</p></div>
+        <div class="color-actions">
+          <button type="button" id="resetColorBtn">RESET CAMERASCOPE DEFAULTS</button>
+          <button type="button" class="primary-action" id="applyColorBtn">APPLY TO SELECTED PHONES</button>
+        </div>
+      </section>
+
+      <section class="settings-panel" data-settings-panel="devices">
+        <div class="settings-section-head"><div><span>PHONE INVENTORY</span><h3>Capture array</h3></div></div>
+        <div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div>
+        <div id="phoneSettings"></div>
+      </section>
+
+      <footer class="settings-footer"><span>Saved color settings are reapplied before capture.</span><button type="button" class="primary-action" id="saveSettings">SAVE CONFIGURATION</button></footer>
+    </form>
+  </dialog>
   <div id="toast"></div>
-  <script src="/splat-viewer.js"></script>
-  <script src="/app.js"></script>
+  <script src="/splat-viewer.js?v=0.1.1"></script>
+  <script src="/app.js?v=0.2"></script>
 </body>
 </html>

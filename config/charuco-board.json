@@ -1,0 +1,9 @@
+{
+  "squaresX": 8,
+  "squaresY": 11,
+  "squareLengthM": 0.067,
+  "markerLengthM": 0.05,
+  "dictionaryName": "DICT_4X4_50",
+  "framesPerPose": 5,
+  "referenceCameraId": "cam-1"
+}

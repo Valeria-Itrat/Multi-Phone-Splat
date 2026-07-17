@@ -2,6 +2,17 @@
 
 This workspace integrates CameraScope's tested synchronized capture CLI with Depth-Anything-3. CameraScope remains responsible for UDP clock synchronization, sensor phase alignment, shared leader timestamps, sequence scheduling, and timing reports.
 
+## ChArUco Calibration Capture
+
+Dashboard version 0.2 adds session-based ChArUco acquisition to **02 Calib / Sync**. The physical board profile is tracked in `config\charuco-board.json`:
+
+- 8 columns by 11 rows
+- 0.067 m square length
+- 0.050 m marker length
+- OpenCV dictionary `DICT_4X4_50`
+
+Start a session after selecting the participating phones and reference camera. Each **Capture synchronized pose** action runs a fresh CameraScope phase-aligned sequence, transfers the images, and appends the pose to `captures\multi-phone-splat\calibration\<session>\session.json`. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+
 ## Components
 
 - CameraScope: `C:\Users\EXP_Research\Documents\GitHub\CameraScope`
@@ -12,6 +23,16 @@ This workspace integrates CameraScope's tested synchronized capture CLI with Dep
 - PowerShell entry point: `scripts\multi_phone_splat_workflow.ps1`
 
 The dashboard settings can override `cameraScopeRoot`, `pythonExecutable`, `adbExecutable`, output root, phone IPs, ADB serials, and phone selection.
+
+### Windows Triton acceleration
+
+The DA3 virtual environment uses PyTorch 2.11 with CUDA 12.8. Its compatible Windows Triton build is pinned to 3.6:
+
+```powershell
+C:\Users\EXP_Research\repo\Depth-Anything-3\venv\Scripts\python.exe -m pip install triton-windows==3.6.0.post26
+```
+
+Do not upgrade this pin independently of PyTorch. PyTorch 2.11 expects the Triton 3.6 API.
 
 ## Phase-Aligned Capture
 
@@ -85,10 +106,11 @@ captures\multi-phone-splat\frames\<session>\
 
 1. Start with `npm start` and open `http://127.0.0.1:4173`.
 2. Open Config and verify CameraScope root, Python, ADB, phone IPs, serials, and selected phones.
-3. Choose the prefix, frame count, JPEG quality, and Align Before Capture.
-4. Use Wake / Relaunch First only when the operator wants ADB to wake, unlock, and restart CameraScope visibly as part of preflight.
-5. Run Capture, then Transfer Files, then Compute Splats; or use Full Pipeline.
-6. Review per-phone counts and leader-domain spans, then inspect images by `sequenceIndex` in Sync Review.
+3. In Color Processing, either apply manual fleet settings or select a leader and run Sync Automatic Color. The automatic operation waits for leader AWB convergence and lock, freezes the resulting manual snapshot, applies it to every follower, and verifies the requested state phone by phone.
+4. Choose the prefix, frame count, JPEG quality, and Align Before Capture. Saved color settings are reapplied immediately before the synchronized sequence.
+5. Use Wake / Relaunch First only when the operator wants ADB to wake, unlock, and restart CameraScope visibly as part of preflight.
+6. Run Capture, then Transfer Files, then Compute Splats; or use Full Pipeline.
+7. Review per-phone counts and leader-domain spans, then inspect images by `sequenceIndex` in Sync Review.
 
 The backend prevents overlapping jobs from controlling the selected phones, records all phone results before success, supports cancellation, and kills active subprocesses on Stop.
 

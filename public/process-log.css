@@ -1,0 +1,59 @@
+:root {
+  --rice-blue: #00205b;
+  --rice-medium: #4d9ad4;
+  --surface: #20252c;
+  --line: #414b56;
+  --text: #eef3f6;
+  --muted: #95a3af;
+  --green: #39d8a0;
+  --yellow: #e9a139;
+  --red: #ef6d54;
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body { margin: 0; overflow: hidden; background: #111419; color: var(--text); }
+
+.log-masthead {
+  height: 76px;
+  display: grid;
+  grid-template-columns: 1fr 1.2fr 1fr;
+  align-items: center;
+  gap: 20px;
+  padding: 0 24px;
+  border-bottom: 4px solid var(--rice-blue);
+  background: #fff;
+  color: var(--rice-blue);
+}
+
+.log-brand { min-width: 0; display: flex; align-items: center; gap: 14px; }
+.log-brand img { width: 170px; height: 42px; object-fit: contain; object-position: left center; }
+.log-brand span { width: 1px; height: 32px; background: #cbd2da; }
+.log-brand strong { white-space: nowrap; font-size: 13px; }
+.log-title { min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.log-title strong { font-size: 17px; }
+.log-title span { color: #596472; font: 9px Consolas, "SFMono-Regular", monospace; letter-spacing: 1.2px; }
+.log-masthead > b { justify-self: end; color: #596472; font: 10px Consolas, "SFMono-Regular", monospace; }
+
+main { height: calc(100vh - 76px); display: grid; grid-template-rows: auto minmax(0, 1fr); padding: 14px; }
+.log-status { display: grid; grid-template-columns: minmax(140px, .7fr) minmax(240px, 1.6fr) minmax(150px, .8fr) auto; border: 1px solid var(--line); border-radius: 4px 4px 0 0; background: var(--surface); }
+.log-status > div { min-width: 0; min-height: 64px; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 10px 14px; border-right: 1px solid var(--line); }
+.log-status span { color: var(--muted); font: 8px Consolas, "SFMono-Regular", monospace; letter-spacing: 1px; }
+.log-status strong, .log-status time { overflow: hidden; color: var(--text); font: 12px Consolas, "SFMono-Regular", monospace; text-overflow: ellipsis; white-space: nowrap; }
+.log-status label { display: flex; align-items: center; gap: 8px; padding: 0 14px; color: var(--muted); }
+.log-status input { width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
+#logState.running { color: var(--yellow); }
+#logState.complete { color: var(--green); }
+#logState.failed { color: var(--red); }
+
+#processLog { margin: 0; overflow: auto; padding: 16px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 4px 4px; background: #0d1014; color: #b5c3ce; font: 12px/1.65 Consolas, "SFMono-Regular", monospace; white-space: pre-wrap; }
+
+@media (max-width: 760px) {
+  .log-masthead { grid-template-columns: 1fr auto; padding: 0 14px; }
+  .log-title { display: none; }
+  .log-status { grid-template-columns: 1fr 1fr; }
+  .log-status > div:nth-child(2) { border-right: 0; }
+  .log-status label { min-height: 48px; }
+}

@@ -5,6 +5,25 @@ const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const dgram = require('dgram');
 const { CAPTURE_STAGES, CameraScopeCaptureService, selectedPhones } = require('./lib/camerascope-capture');
+const {
+  DEFAULT_COLOR_PROCESSING,
+  applyColorProcessing,
+  autoColorSnapshot,
+  cloneColorProcessing,
+  colorProcessingMatches,
+  mergeColorProcessing,
+  readColorProcessing,
+  resetColorProcessing,
+  summarizeColorProcessing
+} = require('./lib/camerascope-color');
+const {
+  DEFAULT_CHARUCO,
+  completeSession: completeCharucoSession,
+  createSession: createCharucoSession,
+  loadLatestSession: loadLatestCharucoSession,
+  recordPose: recordCharucoPose,
+  validateCharucoConfig
+} = require('./lib/charuco-calibration');
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
@@ -18,14 +37,15 @@ const PHONE_INVENTORY = [
   ['192.168.50.105', 'ZY22G3DNSR'],
   ['192.168.50.106', 'ZY22GV79Q4'],
   ['192.168.50.107', 'ZY22G39ZN4'],
-  ['192.168.50.108', 'ZD2224GFNF']
+  ['192.168.1.100', 'ZD2224GFNF']
 ];
 const DEFAULTS = {
   phones: PHONE_INVENTORY.map(([ip, serial], i) => ({ id: `cam-${i + 1}`, name: `CAM ${String(i + 1).padStart(2,'0')}`, ip, serial, enabled: true, previewUrl: '' })),
   iso: 100, exposureMs: 8, frameRate: 30, duration: 5, cameraFacing: 'rear', captureKind: 'yuv-jpeg', jpegQuality: 90,
   frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, intervalMode: 'auto', syncSamples: 30,
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
-  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat'
+  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1',
+  colorProcessing: cloneColorProcessing(DEFAULT_COLOR_PROCESSING), charuco: { ...DEFAULT_CHARUCO }
 };
 let config = loadConfig();
 let job;
@@ -138,16 +158,24 @@ async function gatewayState() {
 function loadConfig() {
   try {
     const saved = JSON.parse(fs.readFileSync(CONFIG, 'utf8'));
-    const savedByIp = new Map((Array.isArray(saved.phones) ? saved.phones : []).map(phone => [phone.ip, phone]));
-    const phones = DEFAULTS.phones.map(phone => ({ ...phone, ...(savedByIp.get(phone.ip) || {}) }));
+    const savedById = new Map((Array.isArray(saved.phones) ? saved.phones : []).map(phone => [phone.id, phone]));
+    const phones = DEFAULTS.phones.map(phone => ({ ...phone, ...(savedById.get(phone.id) || {}) }));
     for (const phone of Array.isArray(saved.phones) ? saved.phones : []) {
-      if (!phones.some(item => item.ip === phone.ip)) phones.push({ ...phone, enabled: phone.enabled !== false });
+      if (!phones.some(item => item.id === phone.id)) phones.push({ ...phone, enabled: phone.enabled !== false });
     }
-    return { ...DEFAULTS, ...saved, phones };
+    let colorProcessing;
+    try { colorProcessing = mergeColorProcessing(DEFAULT_COLOR_PROCESSING, saved.colorProcessing || {}); }
+    catch { colorProcessing = cloneColorProcessing(DEFAULT_COLOR_PROCESSING); }
+    let charuco;
+    try { charuco = validateCharucoConfig(saved.charuco || DEFAULT_CHARUCO); }
+    catch { charuco = { ...DEFAULT_CHARUCO }; }
+    return { ...DEFAULTS, ...saved, colorProcessing, charuco, phones };
   } catch { return { ...DEFAULTS, phones: DEFAULTS.phones.map(phone => ({ ...phone })) }; }
 }
 function saveConfig(next) {
-  config = { ...config, ...next };
+  const colorProcessing = mergeColorProcessing(config.colorProcessing || DEFAULT_COLOR_PROCESSING, next.colorProcessing || {});
+  const charuco = validateCharucoConfig({ ...(config.charuco || DEFAULT_CHARUCO), ...(next.charuco || {}) });
+  config = { ...config, ...next, colorProcessing, charuco };
   fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
 }
@@ -188,7 +216,7 @@ function latestStoredCapture() {
 function createJob(mode = null) {
   const phoneCount = selectedPhones(config || DEFAULTS).length;
   const frameCount = Number(config?.frameCount || DEFAULTS.frameCount);
-  const captureMode = mode === 'capture' || mode === 'full';
+  const captureMode = mode === 'capture' || mode === 'full' || mode === 'calibration';
   const stored = mode ? null : latestStoredCapture();
   return {
     state: mode ? 'running' : 'idle', mode, phase: mode ? 'Initializing workflow' : stored ? 'Last capture ready' : 'Ready', progress: mode ? 2 : 0,
@@ -243,6 +271,172 @@ function runWorkflow(mode) {
     addLog(error.message);
     Object.assign(job, { state: 'failed', phase: error.message === 'Workflow cancelled' ? 'Workflow cancelled' : 'Workflow failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
   });
+}
+
+function charucoState() {
+  return {
+    configured: { ...config.charuco },
+    session: loadLatestCharucoSession(ROOT, config.outputRoot),
+    phones: selectedPhones(config).map(({ id, name, ip, serial }) => ({ id, name, ip, serial }))
+  };
+}
+
+function startCharucoCaptureSession(value = {}) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const phones = selectedPhones(config);
+  if (phones.length < 2) throw new Error('Select at least two phones for ChArUco capture');
+  const charuco = validateCharucoConfig({ ...config.charuco, ...value });
+  saveConfig({ charuco });
+  const session = createCharucoSession(ROOT, config.outputRoot, charuco, phones);
+  addLog(`ChArUco session ${session.id} created with ${phones.length} cameras`);
+  return charucoState();
+}
+
+function captureCharucoPose() {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const session = loadLatestCharucoSession(ROOT, config.outputRoot);
+  if (!session || session.status !== 'collecting') throw new Error('Start an active ChArUco session first');
+  const activePhones = selectedPhones(config);
+  const sessionIds = session.cameras.map(camera => camera.id).sort();
+  const activeIds = activePhones.map(phone => phone.id).sort();
+  if (sessionIds.length !== activeIds.length || sessionIds.some((id, index) => id !== activeIds[index])) {
+    throw new Error('Selected phones changed after the ChArUco session started');
+  }
+  const poseIndex = session.poses.length + 1;
+  const frameCount = session.board.framesPerPose;
+  const phoneCount = session.cameras.length;
+  job = createJob('calibration');
+  Object.assign(job, {
+    phase: `Capturing ChArUco pose ${poseIndex}`,
+    calibrationSessionId: session.id,
+    calibrationPoseIndex: poseIndex,
+    captureDurationSec: frameCount / Number(config.frameRate || 30),
+    sequenceExpected: frameCount * phoneCount
+  });
+  const overrides = {
+    frameCount,
+    alignBeforeCapture: true,
+    sessionPrefix: `${session.id}-pose-${String(poseIndex).padStart(3, '0')}`
+  };
+  captureService.run('calibration', overrides).then(result => {
+    const updated = recordCharucoPose(ROOT, config.outputRoot, {
+      status: 'captured',
+      frameCount,
+      cameraCount: phoneCount,
+      imageCount: result.metrics?.savedFrames ?? frameCount * phoneCount,
+      frameSessionId: result.sessionMetadata?.id || null,
+      frameDirectory: result.sessionDir || result.sessionMetadata?.sessionDir || null,
+      manifestPath: result.manifestPath || null
+    });
+    setJobStage('complete', `ChArUco pose ${poseIndex} captured`, 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: updated });
+  }).catch(error => {
+    job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'ChArUco pose capture failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return job;
+}
+
+function finishCharucoCaptureSession() {
+  if (job.state === 'running' || captureService.running) throw new Error('Wait for the active capture to finish');
+  const session = completeCharucoSession(ROOT, config.outputRoot);
+  addLog(`ChArUco session ${session.id} marked ready for detection`);
+  return charucoState();
+}
+
+async function colorFleetState() {
+  const phones = selectedPhones(config);
+  const results = await readColorProcessing(phones);
+  return { ...summarizeColorProcessing(results), configured: cloneColorProcessing(config.colorProcessing), phones: results };
+}
+
+async function applyColorFleet(value) {
+  if (job.state === 'running' || captureService.running) throw new Error('Color settings cannot change while a workflow is running');
+  const phones = selectedPhones(config);
+  if (!phones.length) throw new Error('Select at least one phone');
+  const configured = mergeColorProcessing(config.colorProcessing, value);
+  const before = await readColorProcessing(phones);
+  const applied = await applyColorProcessing(phones, configured);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const verified = await readColorProcessing(phones);
+  const appliedByIp = new Map(applied.map(result => [result.ip, result]));
+  const results = verified.map(result => {
+    const application = appliedByIp.get(result.ip);
+    const appliedOk = Boolean(application?.ok);
+    return { ...result, ok: Boolean(result.ok && appliedOk), verified: Boolean(result.ok), applied: appliedOk, applyError: appliedOk ? null : application?.error || 'Color command failed' };
+  });
+  saveConfig({ colorProcessing: configured });
+  return { ...summarizeColorProcessing(results), configured, before, phones: results };
+}
+
+async function resetColorFleet() {
+  if (job.state === 'running' || captureService.running) throw new Error('Color settings cannot change while a workflow is running');
+  const phones = selectedPhones(config);
+  if (!phones.length) throw new Error('Select at least one phone');
+  const reset = await resetColorProcessing(phones);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const verified = await readColorProcessing(phones);
+  const resetByIp = new Map(reset.map(result => [result.ip, result]));
+  const results = verified.map(result => {
+    const command = resetByIp.get(result.ip);
+    const appliedOk = Boolean(command?.ok);
+    return { ...result, ok: Boolean(result.ok && appliedOk), verified: Boolean(result.ok), applied: appliedOk, applyError: appliedOk ? null : command?.error || 'Reset command failed' };
+  });
+  const configured = cloneColorProcessing(DEFAULT_COLOR_PROCESSING);
+  saveConfig({ colorProcessing: configured });
+  return { ...summarizeColorProcessing(results), configured, phones: results };
+}
+
+async function syncAutomaticColor(leaderId, timeoutMs = 8000) {
+  if (job.state === 'running' || captureService.running) throw new Error('Automatic color cannot synchronize while a workflow is running');
+  const phones = selectedPhones(config);
+  if (!phones.length) throw new Error('Select at least one phone');
+  const leader = phones.find(phone => phone.id === leaderId || phone.ip === leaderId);
+  if (!leader) throw new Error('Select an enabled leader phone');
+
+  addLog(`Automatic color: sampling ${leader.name || leader.id} (${leader.ip})`);
+  const before = await readColorProcessing(phones);
+  const sampling = await autoColorSnapshot(leader, timeoutMs);
+  addLog(`Automatic color: leader converged and locked in ${sampling.elapsedMs} ms`);
+
+  const followers = phones.filter(phone => phone.ip !== leader.ip);
+  const followerCommands = await applyColorProcessing(followers, sampling.snapshot);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const verified = await readColorProcessing(phones);
+  const commandByIp = new Map(followerCommands.map(result => [result.ip, result]));
+  const results = verified.map(result => {
+    const isLeader = result.ip === leader.ip;
+    const command = isLeader ? { ok: true } : commandByIp.get(result.ip);
+    const applied = Boolean(command?.ok);
+    const matchesSnapshot = Boolean(result.ok && colorProcessingMatches(result.colorProcessing, sampling.snapshot));
+    return {
+      ...result,
+      ok: Boolean(result.ok && applied && matchesSnapshot),
+      role: isLeader ? 'leader' : 'follower',
+      applied,
+      verified: Boolean(result.ok),
+      matchesSnapshot,
+      applyError: applied ? (matchesSnapshot ? null : 'Verified state does not match leader snapshot') : command?.error || 'Color command failed'
+    };
+  });
+
+  saveConfig({ colorLeaderId: leader.id, colorProcessing: sampling.snapshot });
+  const matched = results.filter(result => result.ok).length;
+  addLog(`Automatic color: ${matched}/${phones.length} phones verified against ${leader.name || leader.id}`);
+  return {
+    ...summarizeColorProcessing(results),
+    configured: sampling.snapshot,
+    leader: sampling.leader,
+    sampling: {
+      elapsedMs: sampling.elapsedMs,
+      captureWasRunning: sampling.captureWasRunning,
+      convergedFrame: sampling.convergedFrame,
+      lockedFrame: sampling.lockedFrame
+    },
+    before,
+    phones: results
+  };
 }
 function splatFrames() {
   const root = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
@@ -362,6 +556,14 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/gateway/stop' && req.method === 'POST') { stopGateway(); return json(res,200,{running:false}); }
     if (url.pathname === '/api/phones/relaunch' && req.method === 'POST') return json(res,200,await relaunchPhones());
     if (url.pathname === '/api/phones/camera' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyCameraFacing(b.facing)); }
+    if (url.pathname === '/api/color-processing' && req.method === 'GET') return json(res,200,await colorFleetState());
+    if (url.pathname === '/api/color-processing/apply' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyColorFleet(b.value || b)); }
+    if (url.pathname === '/api/color-processing/reset' && req.method === 'POST') return json(res,200,await resetColorFleet());
+    if (url.pathname === '/api/color-processing/follow-leader' && req.method === 'POST') { const b=await body(req); return json(res,200,await syncAutomaticColor(b.leaderId, b.timeoutMs)); }
+    if (url.pathname === '/api/calibration/charuco' && req.method === 'GET') return json(res,200,charucoState());
+    if (url.pathname === '/api/calibration/charuco/session' && req.method === 'POST') return json(res,201,startCharucoCaptureSession(await body(req)));
+    if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
+    if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,200,finishCharucoCaptureSession());
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
     if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }

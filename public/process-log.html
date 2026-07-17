@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Process Log | Synced Splat Control</title>
+  <link rel="stylesheet" href="/process-log.css?v=0.1">
+</head>
+<body>
+  <header class="log-masthead">
+    <div class="log-brand">
+      <img src="/assets/rice-university-horizontal-blue.svg" alt="Rice University">
+      <span></span>
+      <strong>EXP LAB</strong>
+    </div>
+    <div class="log-title"><strong>SYNCED SPLAT CONTROL</strong><span>RECENT ACTIVITY / PROCESS LOG</span></div>
+    <b>VERSION 0.2</b>
+  </header>
+  <main>
+    <section class="log-status">
+      <div><span>WORKFLOW STATE</span><strong id="logState">IDLE</strong></div>
+      <div><span>CURRENT PHASE</span><strong id="logPhase">Ready</strong></div>
+      <div><span>LAST UPDATE</span><time id="logUpdated">--:--:--</time></div>
+      <label><input id="autoFollow" type="checkbox" checked><span>AUTO-FOLLOW</span></label>
+    </section>
+    <pre id="processLog">Connecting to the control system...</pre>
+  </main>
+  <script src="/process-log.js?v=0.1"></script>
+</body>
+</html>

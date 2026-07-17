@@ -1,1 +1,113 @@
-.preview-status{display:flex;align-items:center;gap:18px}.gateway-btn{border:1px solid #2377a1;background:#0b2436;color:#78dcff;padding:10px 14px;font:9px monospace;letter-spacing:1.3px;cursor:pointer}.gateway-btn.live{border-color:#25b886;color:#5ff7ba;box-shadow:0 0 16px #2bdda522}.cam iframe{position:absolute;inset:0;width:100%;height:100%;border:0;z-index:1;background:#06111c}.cam-noise span{font:8px monospace;letter-spacing:1.2px;color:#41657d}.cam.streaming .cam-noise{display:none}.cam-top,.cam-bottom{z-index:2;pointer-events:none}dialog label small{color:#486a80;letter-spacing:0;text-transform:none}
+.camera-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.cam {
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #46515d;
+  border-radius: 4px;
+  background: #0d1014;
+}
+
+.cam iframe {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #0d1014;
+}
+
+.cam-noise {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: #171c22;
+}
+
+.cam-noise::before {
+  content: "";
+  width: 56px;
+  height: 36px;
+  position: absolute;
+  border: 1px solid #465767;
+  border-radius: 3px;
+}
+
+.cam-noise::after {
+  content: "";
+  width: 10px;
+  height: 10px;
+  position: absolute;
+  border: 1px solid #607487;
+  border-radius: 50%;
+}
+
+.cam-noise span {
+  margin-top: 78px;
+  color: #657584;
+  font: 8px Consolas, "SFMono-Regular", monospace;
+  letter-spacing: 1px;
+}
+
+.cam.streaming .cam-noise { display: none; }
+
+.cam-top,
+.cam-bottom {
+  position: absolute;
+  z-index: 2;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 35px;
+  padding: 7px 10px;
+  background: rgba(9, 12, 16, .86);
+  color: #dbe5ec;
+  font: 9px Consolas, "SFMono-Regular", monospace;
+}
+
+.cam-top { top: 0; }
+.cam-bottom { bottom: 0; color: #9aa8b4; }
+.cam-bottom span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam-bottom span:last-child { flex: 0 0 auto; }
+
+.phone-select {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.phone-select input { width: 14px; height: 14px; flex: 0 0 14px; margin: 0; accent-color: var(--green); }
+.phone-select b { overflow: hidden; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.cam-dot { flex: 0 0 auto; color: var(--yellow); }
+.cam.streaming .cam-dot { color: var(--green); }
+.cam.excluded { opacity: .42; }
+.cam.excluded .cam-dot { color: #89939d; }
+.gateway-btn.live { border-color: #2c9f78; color: #79e7c0; }
+
+@media (min-width: 2800px) {
+  .cam-top, .cam-bottom { min-height: 52px; padding: 11px 15px; font-size: 13px; }
+  .cam-noise span { margin-top: 108px; font-size: 12px; }
+  .cam-noise::before { width: 82px; height: 52px; }
+  .cam-noise::after { width: 15px; height: 15px; }
+}
+
+@media (max-width: 1500px) {
+  .camera-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 1100px) {
+  .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
