@@ -4,7 +4,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const dgram = require('dgram');
-const { CAPTURE_STAGES, CameraScopeCaptureService, selectedPhones } = require('./lib/camerascope-capture');
+const { CAPTURE_STAGES, CameraScopeCaptureService, parseCliJson, selectedPhones } = require('./lib/camerascope-capture');
 const {
   DEFAULT_COLOR_PROCESSING,
   applyColorProcessing,
@@ -61,6 +61,9 @@ const VIDEO_PORT_BASE = 5004;
 const META_PORT_BASE = 6004;
 const execFileAsync = promisify(execFile);
 const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
+const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
+const CALIBRATION_SCRIPT = path.join(ROOT, 'scripts', 'charuco_calibrate.py');
+let calibrationJob = { state: 'idle', mode: null, phase: 'Ready', result: null, failure: null };
 
 function routeFor(index) {
   return { name: `cam-${index + 1}`, videoPort: VIDEO_PORT_BASE + index * 2, metadataPort: META_PORT_BASE + index * 2, webrtcUrl: `http://127.0.0.1:8889/cam-${index + 1}?controls=false&muted=true&autoplay=true&playsInline=true` };
@@ -72,16 +75,32 @@ function gatewayConfig() {
   }).join('');
   return `logLevel: info\napi: true\napiAddress: 127.0.0.1:9997\nrtsp: false\nrtmp: false\nhls: false\nsrt: false\nplayback: false\nwebrtc: true\nwebrtcAddress: :8889\nwebrtcAllowOrigins: ['*']\nwebrtcLocalUDPAddress: :8189\nwebrtcLocalTCPAddress: :8189\npaths:\n${paths}`;
 }
-function startGateway() {
+async function readGatewayPaths() {
+  try {
+    const response = await fetch('http://127.0.0.1:9997/v3/paths/list', { signal: AbortSignal.timeout(800) });
+    if (!response.ok) return null;
+    const payload = await response.json();
+    return Array.isArray(payload.items) ? payload.items : [];
+  } catch { return null; }
+}
+async function startGateway() {
+  if (await readGatewayPaths()) {
+    await configurePhonesRepeated();
+    return;
+  }
   if (gateway) return;
   if (!fs.existsSync(MTX_EXE)) throw new Error('Local MediaMTX runtime is missing');
   fs.mkdirSync(path.dirname(MTX_CONFIG), { recursive: true });
   fs.writeFileSync(MTX_CONFIG, gatewayConfig());
   gatewayLogs = [];
-  gateway = spawn(MTX_EXE, [MTX_CONFIG], { cwd: MTX_DIR, windowsHide: true });
+  const child = spawn(MTX_EXE, [MTX_CONFIG], { cwd: MTX_DIR, windowsHide: true });
+  gateway = child;
   const log = d => { gatewayLogs.push(...String(d).trim().split(/\r?\n/)); gatewayLogs = gatewayLogs.slice(-80); };
-  gateway.stdout.on('data', log); gateway.stderr.on('data', log);
-  gateway.on('close', () => { gateway = null; });
+  child.stdout.on('data', log); child.stderr.on('data', log);
+  child.on('close', () => { if (gateway === child) gateway = null; });
+  await new Promise(resolve => setTimeout(resolve, 350));
+  if (!await readGatewayPaths()) throw new Error(gatewayLogs.slice(-1)[0] || 'Preview gateway did not start');
+  await configurePhonesRepeated();
 }
 function stopGateway() { if (gateway) gateway.kill(); gateway = null; }
 function configurePhones() {
@@ -94,6 +113,14 @@ function configurePhones() {
   });
   setTimeout(() => socket.close(), 500);
   return results;
+}
+async function configurePhonesRepeated(attempts = 3) {
+  let routes = [];
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    routes = configurePhones();
+    if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, 350));
+  }
+  return routes;
 }
 async function adb(args, timeout = 10000) {
   const { stdout } = await execFileAsync('adb', args, { timeout, windowsHide:true });
@@ -144,14 +171,11 @@ async function applyCameraFacing(facing) {
   return { facing:config.cameraFacing, cameraId, ok:results.filter(x=>x.ok).length, results };
 }
 async function gatewayState() {
-  let paths = [];
-  if (gateway) {
-    try { const response = await fetch('http://127.0.0.1:9997/v3/paths/list'); paths = (await response.json()).items || []; } catch {}
-  }
+  const paths = await readGatewayPaths();
   return {
-    running: !!gateway,
+    running: paths !== null,
     routes: config.phones.map((p,i) => {
-      const route = routeFor(i), state = paths.find(x => x.name === route.name);
+      const route = routeFor(i), state = paths?.find(x => x.name === route.name);
       return { ...route, ip:p.ip, ready:!!state?.ready, inboundBytes:state?.inboundBytes || state?.bytesReceived || 0 };
     }),
     logs: gatewayLogs.slice(-20)
@@ -170,14 +194,14 @@ function loadConfig() {
     try { colorProcessing = mergeColorProcessing(DEFAULT_COLOR_PROCESSING, saved.colorProcessing || {}); }
     catch { colorProcessing = cloneColorProcessing(DEFAULT_COLOR_PROCESSING); }
     let charuco;
-    try { charuco = validateCharucoConfig(saved.charuco || DEFAULT_CHARUCO); }
+    try { charuco = validateCharucoConfig({ ...(saved.charuco || DEFAULT_CHARUCO), framesPerPose: 1 }); }
     catch { charuco = { ...DEFAULT_CHARUCO }; }
     return { ...DEFAULTS, ...saved, colorProcessing, charuco, phones };
   } catch { return { ...DEFAULTS, phones: DEFAULTS.phones.map(phone => ({ ...phone })) }; }
 }
 function saveConfig(next) {
   const colorProcessing = mergeColorProcessing(config.colorProcessing || DEFAULT_COLOR_PROCESSING, next.colorProcessing || {});
-  const charuco = validateCharucoConfig({ ...(config.charuco || DEFAULT_CHARUCO), ...(next.charuco || {}) });
+  const charuco = validateCharucoConfig({ ...(config.charuco || DEFAULT_CHARUCO), ...(next.charuco || {}), framesPerPose: 1 });
   config = { ...config, ...next, colorProcessing, charuco };
   fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
@@ -288,15 +312,15 @@ function startCharucoCaptureSession(value = {}) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const phones = selectedPhones(config);
   if (phones.length < 2) throw new Error('Select at least two phones for ChArUco capture');
-  const charuco = validateCharucoConfig({ ...config.charuco, ...value });
+  const charuco = validateCharucoConfig({ ...config.charuco, ...value, framesPerPose: 1 });
   saveConfig({ charuco });
   const session = createCharucoSession(ROOT, config.outputRoot, charuco, phones);
   job = createJob('calibration-arm');
-  Object.assign(job, { phase: 'Arming calibration array', calibrationSessionId: session.id });
-  addLog(`ChArUco session ${session.id} created; arming ${phones.length} cameras once`);
+  Object.assign(job, { phase: 'Preparing calibration session', calibrationSessionId: session.id });
+  addLog(`ChArUco session ${session.id} created; validating ${phones.length} cameras with previews active`);
   captureService.run('calibration-arm').then(() => {
     const armed = markCharucoSessionArmed(ROOT, config.outputRoot);
-    setJobStage('complete', 'Calibration array armed', 100);
+    setJobStage('complete', 'Calibration ready; previews remain active', 100);
     Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: armed });
   }).catch(error => {
     markCharucoSessionArmFailed(ROOT, config.outputRoot, error.message);
@@ -332,7 +356,7 @@ function captureCharucoPose() {
     frameCount,
     alignBeforeCapture: false,
     captureDelayMs: 500,
-    restorePreviewAfterCapture: false,
+    restorePreviewAfterCapture: true,
     sessionPrefix: `${session.id}-pose-${String(poseIndex).padStart(3, '0')}`
   };
   captureService.run('calibration', overrides).then(result => {
@@ -383,6 +407,123 @@ async function cancelCharucoCaptureSession() {
   try { await captureService.run('calibration-disarm'); }
   catch (error) { addLog(`Preview restore warning: ${error.message}`); }
   return charucoState();
+}
+
+function readJsonFile(file) {
+  return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+function calibrationSessionRoot() {
+  return path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'calibration');
+}
+
+function calibrationSessions() {
+  const root = calibrationSessionRoot();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const sessionPath = path.join(root, entry.name, 'session.json');
+    if (!fs.existsSync(sessionPath)) return [];
+    try {
+      const session = readJsonFile(sessionPath);
+      const poses = Array.isArray(session.poses) ? session.poses : [];
+      const transferredPoses = poses.filter(pose => pose.manifestPath && fs.existsSync(pose.manifestPath)).length;
+      if (!transferredPoses) return [];
+      const summaryPath = path.join(root, entry.name, 'analysis', 'calibration', 'calibration-summary.json');
+      const summary = fs.existsSync(summaryPath) ? readJsonFile(summaryPath) : null;
+      return [{
+        id: session.id,
+        status: session.status,
+        createdAt: session.createdAt,
+        poseCount: poses.length,
+        transferredPoses,
+        cameras: session.cameras || [],
+        board: session.board || {},
+        summary
+      }];
+    } catch { return []; }
+  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function calibrationSessionById(sessionId) {
+  const session = calibrationSessions().find(item => item.id === sessionId);
+  if (!session) throw new Error('Select a transferred ChArUco session');
+  const directory = path.resolve(calibrationSessionRoot(), session.id);
+  if (!isWithin(calibrationSessionRoot(), directory)) throw new Error('Invalid calibration session');
+  return { ...session, directory, sessionPath: path.join(directory, 'session.json') };
+}
+
+function calibrationState() {
+  return { sessions: calibrationSessions(), job: calibrationJob };
+}
+
+function runCalibrationSolve(value = {}) {
+  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  if (!fs.existsSync(CALIBRATION_PYTHON)) throw new Error('Calibration Python environment is not installed');
+  const session = calibrationSessionById(value.sessionId);
+  const family = String(value.aprilTagFamily || '36H11').toUpperCase();
+  if (!['16H5', '25H9', '36H10', '36H11'].includes(family)) throw new Error('Unsupported AprilTag family');
+  const tagSizeM = Number(value.aprilTagSizeM);
+  if (!(tagSizeM > 0 && tagSizeM <= 2)) throw new Error('Enter the physical AprilTag black-square size in meters');
+  calibrationJob = {
+    state: 'running', mode: 'solve', phase: 'Detecting ChArUco boards and solving rig geometry',
+    sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
+  };
+  execFileAsync(CALIBRATION_PYTHON, [
+    CALIBRATION_SCRIPT, '--mode', 'solve', '--session', session.sessionPath, '--annotations',
+    '--april-tag-family', family, '--april-tag-size-m', String(tagSizeM)
+  ], { cwd: ROOT, windowsHide: true, timeout: 15 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 }).then(output => {
+    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Calibration outputs generated', completedAt: new Date().toISOString(), result: parseCliJson(output.stdout) };
+  }).catch(error => {
+    calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Calibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
+  });
+  return calibrationJob;
+}
+
+async function runQuickRecalibration(value = {}) {
+  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const session = calibrationSessionById(value.sessionId);
+  const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
+  if (!fs.existsSync(summaryPath)) throw new Error('Run the full calibration for this session first');
+  const phone = session.cameras.find(item => item.id === value.cameraId);
+  if (!phone) throw new Error('Select a camera from the calibrated session');
+  const currentPhone = config.phones.find(item => item.id === phone.id) || phone;
+  if (!currentPhone.serial) throw new Error(`${phone.id} does not have an ADB serial`);
+  calibrationJob = {
+    state: 'running', mode: 'recalibrate', phase: `Capturing AprilTags with ${phone.id}`,
+    sessionId: session.id, cameraId: phone.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
+  };
+  const python = config.pythonExecutable || 'python';
+  const cli = cameraScopeCli();
+  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 10 * 1024 * 1024 });
+  try {
+    await run(python, [cli, '--host', currentPhone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw']);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    const captured = await run(python, [
+      cli, 'capture-sequence', '--hosts', currentPhone.ip, '--jobs', '1', '--frame-count', '1',
+      '--jpeg-quality', String(Number(config.jpegQuality) || 90), '--delay-ms', '500', '--completion-timeout', '60',
+      '--prefix', `quick-recalib-${phone.id}`
+    ]);
+    const report = parseCliJson(captured.stdout);
+    const frame = report.results?.[0]?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
+    if (!frame) throw new Error(report.results?.[0]?.error || 'CameraScope did not save a recalibration frame');
+    const capturesDir = path.join(session.directory, 'analysis', 'calibration', 'quick-recalibration', 'captures');
+    fs.mkdirSync(capturesDir, { recursive: true });
+    const imagePath = path.join(capturesDir, `${phone.id}-${Date.now()}.jpg`);
+    calibrationJob.phase = `Transferring ${phone.id} recalibration frame`;
+    await run(config.adbExecutable || 'adb', ['-s', currentPhone.serial, 'pull', frame.file, imagePath]);
+    calibrationJob.phase = `Solving ${phone.id} pose from mapped AprilTags`;
+    const solved = await run(CALIBRATION_PYTHON, [
+      CALIBRATION_SCRIPT, '--mode', 'recalibrate', '--calibration', summaryPath,
+      '--camera-id', phone.id, '--image', imagePath
+    ], { timeout: 5 * 60 * 1000 });
+    calibrationJob = { ...calibrationJob, state: 'complete', phase: `${phone.id} pose recalibrated`, completedAt: new Date().toISOString(), result: parseCliJson(solved.stdout) };
+  } catch (error) {
+    calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Quick recalibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
+  } finally {
+    try { await run(python, [cli, '--host', currentPhone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw']); }
+    catch (error) { calibrationJob.previewWarning = error.message; }
+  }
+  return calibrationJob;
 }
 
 async function colorFleetState() {
@@ -590,9 +731,9 @@ const server = http.createServer(async (req,res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
     if (url.pathname === '/api/config' && req.method === 'GET') return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))});
-    if (url.pathname === '/api/config' && req.method === 'PUT') { saveConfig(await body(req)); stopGateway(); startGateway(); return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))}); }
+    if (url.pathname === '/api/config' && req.method === 'PUT') { saveConfig(await body(req)); await startGateway(); return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))}); }
     if (url.pathname === '/api/gateway' && req.method === 'GET') return json(res,200,await gatewayState());
-    if (url.pathname === '/api/gateway/start' && req.method === 'POST') { startGateway(); return json(res,200,{running:true,routes:configurePhones()}); }
+    if (url.pathname === '/api/gateway/start' && req.method === 'POST') { await startGateway(); return json(res,200,{running:true,routes:config.phones.map((phone,index)=>({...routeFor(index),ip:phone.ip}))}); }
     if (url.pathname === '/api/gateway/stop' && req.method === 'POST') { stopGateway(); return json(res,200,{running:false}); }
     if (url.pathname === '/api/phones/relaunch' && req.method === 'POST') return json(res,200,await relaunchPhones());
     if (url.pathname === '/api/phones/camera' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyCameraFacing(b.facing)); }
@@ -605,6 +746,9 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
     if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,202,finishCharucoCaptureSession());
     if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
+    if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
+    if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
+    if (url.pathname === '/api/calibration/recalibrate' && req.method === 'POST') return json(res,200,await runQuickRecalibration(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
     if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }
@@ -620,5 +764,5 @@ const server = http.createServer(async (req,res) => {
   } catch(e) { json(res,400,{error:e.message}); }
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`SPLAT//CONTROL running at http://127.0.0.1:${PORT}`));
-try { startGateway(); } catch (e) { console.error(`Preview gateway unavailable: ${e.message}`); }
+startGateway().catch(e => console.error(`Preview gateway unavailable: ${e.message}`));
 process.on('exit', stopGateway);

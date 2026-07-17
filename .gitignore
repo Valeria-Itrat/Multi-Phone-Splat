@@ -6,3 +6,5 @@ node_modules/
 npm-debug.log*
 *.log
 .vs/
+.venv-calibration/
+__pycache__/

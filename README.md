@@ -10,7 +10,9 @@ npm start
 
 Open `http://127.0.0.1:4173`. The dashboard provides configurable phone selection, CameraScope/Python paths, session prefix, frame count, JPEG quality, fleet-level color processing, optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts, measured frame intervals, and cross-phone timing statistics.
 
-Version 0.2 adds synchronized ChArUco acquisition under **02 Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session prepares, synchronizes, and phase-aligns the selected array once. Each pose then saves one JPEG per phone locally; **Finish + Transfer Session** performs one batched ADB transfer and restores the previews.
+Version 0.2 adds synchronized ChArUco acquisition under **Devices > Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session validates the selected array while previews remain live. Each pose pauses the preview pipeline, phase-aligns the phones, saves one JPEG per phone, and restores the previews; **Finish + Transfer Session** performs one batched ADB transfer.
+
+After transfer, **Solve Calibration** selects a session and runs `scripts/charuco_calibrate.py` to generate OpenCV intrinsics, camera poses relative to the configured reference camera, a metric map of the fixed AprilTags, and a per-camera quality summary. Enter the measured black-square size of the AprilTags before solving. **Quick Recalibration** selects one camera, captures and transfers one new JPEG, recovers its pose from the saved tag map, and restores that camera's live preview.
 
 The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
 

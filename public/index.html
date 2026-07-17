@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Synced Splat Control | Rice EXP LAB</title>
-  <link rel="stylesheet" href="/styles.css?v=0.2">
-  <link rel="stylesheet" href="/gateway.css?v=0.1.1">
+  <link rel="stylesheet" href="/styles.css?v=0.2.3">
+  <link rel="stylesheet" href="/gateway.css?v=0.2">
   <link rel="stylesheet" href="/controls.css?v=0.2.1">
   <link rel="stylesheet" href="/viewer.css?v=0.1.1">
 </head>
@@ -29,12 +29,8 @@
 
   <nav class="workflow-tabs" aria-label="Workflow stages">
     <button class="tab active" data-tab="devices"><span>01</span>DEVICES</button>
-    <button class="tab" data-tab="calibSync"><span>02</span>CALIB / SYNC</button>
-    <button class="tab" data-tab="capture"><span>03</span>CAPTURE</button>
-    <button class="tab" data-tab="transfer"><span>04</span>TRANSFER</button>
-    <button class="tab" data-tab="frameReview"><span>05</span>FRAME REVIEW</button>
-    <button class="tab" data-tab="splatGen"><span>06</span>SPLAT GEN</button>
-    <button class="tab" data-tab="splatReview"><span>07</span>SPLAT REVIEW</button>
+    <button class="tab" data-tab="frameReview"><span>02</span>FRAME REVIEW</button>
+    <button class="tab" data-tab="splat"><span>03</span>SPLAT</button>
   </nav>
 
   <div class="app-shell">
@@ -54,6 +50,12 @@
           <div><span>ARRAY MODE</span><strong>PHASE ALIGNED</strong></div>
         </div>
         <div id="cameraGrid" class="camera-grid"></div>
+        <nav class="section-tabs device-workflow-tabs" aria-label="Device workflow">
+          <button class="active" data-device-tab="calibSync">CALIB / SYNC</button>
+          <button data-device-tab="capture">CAPTURE</button>
+          <button data-device-tab="transfer">TRANSFER</button>
+        </nav>
+        <div id="deviceWorkflowPanels" class="workflow-panel-host"></div>
       </section>
 
       <section id="calibSync" class="view">
@@ -64,7 +66,8 @@
         <nav class="calibration-tabs" aria-label="Calibration sections">
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
           <button data-calibration-tab="timing">TEMPORAL SYNC</button>
-          <button data-calibration-tab="results">CALIBRATION RESULTS</button>
+          <button data-calibration-tab="results">SOLVE CALIBRATION</button>
+          <button data-calibration-tab="recalibrate">QUICK RECALIBRATION</button>
         </nav>
 
         <div class="calibration-panel active" data-calibration-panel="charuco">
@@ -84,7 +87,7 @@
                 <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
                 <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
                 <label>REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
-                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" min="1" max="10" value="1"></label>
+                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" value="1" readonly></label>
               </div>
               <div class="charuco-actions">
                 <button id="startCharucoSessionBtn">NEW SESSION</button>
@@ -125,10 +128,51 @@
         </div>
 
         <div class="calibration-panel" data-calibration-panel="results">
-          <section class="tool-panel calibration-placeholder">
-            <div class="panel-heading"><div><span>GEOMETRIC SOLUTION</span><h2>Intrinsics and rig poses</h2></div><b>CAPTURE FIRST</b></div>
-            <p class="empty-state">No solved calibration profile is available.</p>
-          </section>
+          <div class="summary-strip">
+            <div><span>INTRINSICS</span><strong id="calibrationIntrinsicsCount">-</strong></div>
+            <div><span>EXTRINSICS</span><strong id="calibrationExtrinsicsCount">-</strong></div>
+            <div><span>APRILTAGS MAPPED</span><strong id="calibrationTagCount">-</strong></div>
+            <div><span>PROFILE STATUS</span><strong id="calibrationProfileStatus">NOT SOLVED</strong></div>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>INPUT DATA</span><h2>Calibration session</h2></div><b id="calibrationSolveState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>TRANSFERRED SESSION<select id="calibrationSessionSelect"></select></label>
+                <label>APRILTAG FAMILY<select id="aprilTagFamily"><option>36H11</option><option>36H10</option><option>25H9</option><option>16H5</option></select></label>
+                <label>APRILTAG BLACK SQUARE SIZE (M)<input id="aprilTagSizeM" type="number" min="0.001" max="2" step="0.001" placeholder="REQUIRED"></label>
+              </div>
+              <div class="calibration-run-actions"><button class="primary-action" id="runCalibrationBtn">GENERATE CALIBRATION PROFILE</button></div>
+              <div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>PER-CAMERA QUALITY</span><h2>Geometric solution</h2></div><b id="calibrationCameraSolved">0 / 0</b></div>
+              <div class="calibration-quality-list" id="calibrationCameraQuality"><p class="empty-state">Run calibration to inspect camera coverage and reprojection error.</p></div>
+            </section>
+          </div>
+        </div>
+
+        <div class="calibration-panel" data-calibration-panel="recalibrate">
+          <div class="summary-strip">
+            <div><span>BASE PROFILE</span><strong id="recalibrationProfile">NONE</strong></div>
+            <div><span>CAMERA</span><strong id="recalibrationCameraState">-</strong></div>
+            <div><span>TAGS USED</span><strong id="recalibrationTagCount">-</strong></div>
+            <div><span>RESULT</span><strong id="recalibrationResultState">IDLE</strong></div>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>CAMERA UPDATE</span><h2>Pose from fixed AprilTags</h2></div><b id="quickRecalibrationState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>CALIBRATION PROFILE<select id="recalibrationSessionSelect"></select></label>
+                <label>CAMERA TO UPDATE<select id="recalibrationCameraSelect"></select></label>
+              </div>
+              <div class="calibration-run-actions"><button class="primary-action" id="runRecalibrationBtn">CAPTURE + RECALIBRATE CAMERA</button></div>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>LATEST UPDATE</span><h2>Recovered camera pose</h2></div></div>
+              <div class="calibration-output-list" id="recalibrationOutput"><p class="empty-state">Keep at least one mapped fixed tag visible to the selected camera.</p></div>
+            </section>
+          </div>
         </div>
       </section>
 
@@ -194,6 +238,18 @@
         </div>
         <input class="review-scrubber" type="range" id="reviewScrubber" min="0" max="0" value="0" aria-label="Synchronized frame index">
         <div class="sync-review-grid" id="syncReviewGrid"><div class="review-empty">No synchronized frame folders found yet.</div></div>
+      </section>
+
+      <section id="splat" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">VOLUMETRIC PIPELINE</span><h1>Splat</h1></div>
+          <span class="view-context">Generation and volumetric review</span>
+        </div>
+        <nav class="section-tabs splat-workflow-tabs" aria-label="Splat workflow">
+          <button class="active" data-splat-tab="splatGen">SPLAT GEN</button>
+          <button data-splat-tab="splatReview">SPLAT REVIEW</button>
+        </nav>
+        <div id="splatWorkflowPanels" class="workflow-panel-host"></div>
       </section>
 
       <section id="splatGen" class="view">
@@ -414,6 +470,6 @@
   </dialog>
   <div id="toast"></div>
   <script src="/splat-viewer.js?v=0.1.1"></script>
-  <script src="/app.js?v=0.2.1"></script>
+  <script src="/app.js?v=0.2.4"></script>
 </body>
 </html>

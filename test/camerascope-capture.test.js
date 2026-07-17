@@ -68,11 +68,45 @@ test('sync-many includes every selected phone and one worker per phone', () => {
   assert.equal(args.filter(value => value.startsWith('192.168.50.')).length, 8);
 });
 
-test('calibration arming phase-aligns every selected phone once', () => {
+test('phase-align command includes every selected phone', () => {
   const args = buildPhaseAlignArgs('cli.py', phones);
   assert.deepEqual(args.slice(args.indexOf('--hosts') + 1, args.indexOf('--jobs')), phones.map(phone => phone.ip));
   assert.equal(args[args.indexOf('--jobs') + 1], '8');
   assert.ok(args.includes('--anchor-delay-ms'));
+});
+
+test('calibration session setup keeps previews active and only refreshes clock sync', async () => {
+  const lifecycle = [];
+  const service = new CameraScopeCaptureService({
+    root: process.cwd(),
+    getConfig: () => ({ phones, syncSamples: 3 }),
+    log: () => {},
+    update: () => {},
+    stage: () => {}
+  });
+  service.preflight = async () => lifecycle.push('preflight');
+  service.sync = async () => { lifecycle.push('sync'); return { results: [] }; };
+  service.prepareCapturePipeline = async () => lifecycle.push('prepare');
+  service.phaseAlign = async () => lifecycle.push('align');
+  await service.run('calibration-arm');
+  assert.deepEqual(lifecycle, ['preflight', 'sync']);
+});
+
+test('each calibration pose pauses preview, aligns, captures, and restores preview', async () => {
+  const lifecycle = [];
+  const service = new CameraScopeCaptureService({
+    root: process.cwd(),
+    getConfig: () => ({ phones, frameCount: 1, restorePreviewAfterCapture: true }),
+    log: () => {},
+    update: () => {},
+    stage: () => {}
+  });
+  service.prepareCapturePipeline = async () => lifecycle.push('prepare');
+  service.phaseAlign = async () => lifecycle.push('align');
+  service.captureSequence = async config => { lifecycle.push(`capture:${config.alignBeforeCapture}`); return { metrics: {} }; };
+  service.restorePreviewPipeline = async (_config, _phones, force) => lifecycle.push(`restore:${force}`);
+  await service.run('calibration');
+  assert.deepEqual(lifecycle, ['prepare', 'align', 'capture:false', 'restore:true']);
 });
 
 test('fast calibration capture supports one frame and a short scheduling delay', () => {

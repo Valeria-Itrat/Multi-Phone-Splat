@@ -4,14 +4,27 @@ This workspace integrates CameraScope's tested synchronized capture CLI with Dep
 
 ## ChArUco Calibration Capture
 
-Dashboard version 0.2 adds session-based ChArUco acquisition to **02 Calib / Sync**. The physical board profile is tracked in `config\charuco-board.json`:
+Dashboard version 0.2 adds session-based ChArUco acquisition to **Devices > Calib / Sync**. The physical board profile is tracked in `config\charuco-board.json`:
 
 - 8 columns by 11 rows
 - 0.067 m square length
 - 0.050 m marker length
 - OpenCV dictionary `DICT_4X4_50`
 
-Start a session after selecting the participating phones and reference camera. Session creation performs CameraScope preflight, capture-pipeline preparation, clock synchronization, and phase alignment once. Each **Capture synchronized pose** action then schedules one JPEG per phone with the prepared array and appends its local capture report to `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls every recorded pose over ADB as one batch and restores the phone previews. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+Start a session after selecting the participating phones and reference camera. Session creation performs CameraScope preflight and clock synchronization while the live previews remain active. Each **Capture synchronized pose** action pauses the preview pipeline, phase-aligns the selected phones, schedules one JPEG per phone, restores the previews, and appends its local capture report to `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls every recorded pose over ADB as one batch. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+
+## Geometric Calibration
+
+Install the solver environment with `requirements-calibration.txt` in `.venv-calibration`. In **Solve Calibration**, select a transferred session, choose the AprilTag family, enter the measured black-square tag size in meters, and run **Generate Calibration Profile**. The dashboard launches `scripts\charuco_calibrate.py` and writes:
+
+- `analysis\calibration\intrinsics.json`
+- `analysis\calibration\extrinsics.json`
+- `analysis\calibration\apriltag-map.json`
+- `analysis\calibration\calibration-summary.json`
+
+The summary reports valid ChArUco views and RMS reprojection error for each camera. A provisional or unstable camera remains visible in the report and should be recaptured before the calibration is used as a final metric result.
+
+In **Quick Recalibration**, select a solved profile and the camera that moved. **Capture + Recalibrate Camera** pauses only that camera, records and transfers one JPEG, estimates its new pose from all mapped fixed AprilTags visible in the image, saves the update under `analysis\calibration\quick-recalibration`, and restores its preview. One known tag is sufficient for a provisional pose; two or more observations produce a ready result.
 
 ## Components
 

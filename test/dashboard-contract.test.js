@@ -9,6 +9,7 @@ const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
 const processLog = fs.readFileSync(path.join(root, 'public', 'process-log.html'), 'utf8');
 const workflow = fs.readFileSync(path.join(root, 'scripts', 'multi_phone_splat_workflow.ps1'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'lib', 'camerascope-capture.js'), 'utf8');
+const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 
 test('dashboard exposes required phase capture controls', () => {
   for (const id of ['sessionPrefix', 'frameCountInput', 'jpegQualityInput', 'alignBeforeCapture', 'intervalDisplay', 'wakeBeforeCapture']) {
@@ -33,11 +34,14 @@ test('dashboard workflow includes all capture lifecycle states', () => {
   assert.match(html, /id="stopBtn"/);
 });
 
-test('dashboard exposes the seven-stage control-room navigation and persistent rail', () => {
-  for (const tab of ['devices', 'calibSync', 'capture', 'transfer', 'frameReview', 'splatGen', 'splatReview']) {
+test('dashboard exposes three primary areas with nested device and splat workflows', () => {
+  for (const tab of ['devices', 'frameReview', 'splat']) {
     assert.match(html, new RegExp(`data-tab="${tab}"`));
     assert.match(html, new RegExp(`id="${tab}"`));
   }
+  for (const tab of ['calibSync', 'capture', 'transfer']) assert.match(html, new RegExp(`data-device-tab="${tab}"`));
+  for (const tab of ['splatGen', 'splatReview']) assert.match(html, new RegExp(`data-splat-tab="${tab}"`));
+  assert.match(app, /organizeWorkflowLayout/);
   assert.match(html, /class="operator-rail"/);
   assert.match(html, /rice-university-horizontal-blue\.svg/);
   assert.match(html, /SYNCED SPLAT CONTROL/);
@@ -61,9 +65,23 @@ test('calibration view exposes synchronized ChArUco acquisition', () => {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/calibration\/charuco/);
+  assert.match(app, /framesPerPose: 1/);
   assert.match(html, /DICT_4X4_50/);
   assert.match(html, /FINISH \+ TRANSFER SESSION/);
   assert.match(backend, /calibration-transfer/);
+});
+
+test('calibration view solves transferred sessions and exposes quick camera recalibration', () => {
+  for (const id of ['calibrationSessionSelect', 'aprilTagFamily', 'aprilTagSizeM', 'runCalibrationBtn', 'calibrationCameraQuality', 'recalibrationSessionSelect', 'recalibrationCameraSelect', 'runRecalibrationBtn', 'recalibrationOutput']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(html, /data-calibration-tab="recalibrate"/);
+  assert.match(app, /\/api\/calibration\/pipeline/);
+  assert.match(app, /\/api\/calibration\/solve/);
+  assert.match(app, /\/api\/calibration\/recalibrate/);
+  assert.match(server, /charuco_calibrate\.py/);
+  assert.match(server, /'--mode', 'solve'/);
+  assert.match(server, /'--mode', 'recalibrate'/);
 });
 
 test('system settings expose learnable Web MIDI controls', () => {
