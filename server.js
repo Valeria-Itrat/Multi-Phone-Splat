@@ -462,7 +462,7 @@ function runCalibrationSolve(value = {}) {
   const session = calibrationSessionById(value.sessionId);
   const family = String(value.aprilTagFamily || '36H11').toUpperCase();
   if (!['16H5', '25H9', '36H10', '36H11'].includes(family)) throw new Error('Unsupported AprilTag family');
-  const tagSizeM = Number(value.aprilTagSizeM);
+  const tagSizeM = Number(value.aprilTagSizeM || 0.17);
   if (!(tagSizeM > 0 && tagSizeM <= 2)) throw new Error('Enter the physical AprilTag black-square size in meters');
   calibrationJob = {
     state: 'running', mode: 'solve', phase: 'Detecting ChArUco boards and solving rig geometry',

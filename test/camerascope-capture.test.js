@@ -12,7 +12,8 @@ const {
   buildSyncArgs,
   parseCliJson,
   selectedPhones,
-  stableCameraId
+  stableCameraId,
+  transferFileName
 } = require('../lib/camerascope-capture');
 
 const phones = Array.from({ length: 8 }, (_, index) => ({
@@ -113,7 +114,7 @@ test('fast calibration capture supports one frame and a short scheduling delay',
   const args = buildCaptureSequenceArgs('cli.py', phones, {
     frameCount: 1,
     jpegQuality: 90,
-    sessionPrefix: 'charuco-pose-001',
+    sessionPrefix: 'apriltag-sample-001',
     alignBeforeCapture: false,
     captureDelayMs: 500
   });
@@ -123,7 +124,7 @@ test('fast calibration capture supports one frame and a short scheduling delay',
 });
 
 test('calibration transfer loads every deferred pose report as one batch', async t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-transfer-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'apriltag-transfer-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const sessionDirectories = ['pose-001', 'pose-002'].map(id => {
     const sessionDir = path.join(root, 'captures', 'frames', id);
@@ -181,4 +182,9 @@ test('phone selection is configuration-driven', () => {
 
 test('camera folder identity remains stable when an IP address changes', () => {
   assert.equal(stableCameraId({ id: 'cam-8', ip: '192.168.1.100' }), 'cam-8');
+});
+
+test('transferred frames use short stable names that avoid Windows path limits', () => {
+  const frame = { file: '/storage/emulated/0/very-long-calibration-prefix-000000000123-1460058259747276.jpg' };
+  assert.equal(transferFileName({ id: 'cam-8' }, frame, 12), 'cam-8-000012.jpg');
 });

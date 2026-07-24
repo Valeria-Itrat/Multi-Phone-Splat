@@ -2,17 +2,150 @@
 
 CameraScope phase-aligned multi-phone capture connected to Depth-Anything-3 Gaussian splat generation.
 
+## First-Time Setup (Windows)
+
+### Requirements
+
+Install these tools before cloning the project:
+
+- Git
+- Node.js 20 or newer (includes `npm`)
+- Python 3.11
+- Android SDK Platform Tools (`adb`)
+- CameraScope installed on every Android phone
+
+Verify that the command-line tools are available in PowerShell:
+
+```powershell
+git --version
+node --version
+npm --version
+py -3.11 --version
+adb version
+```
+
+### Clone the repositories
+
+```powershell
+git clone https://github.com/rice-exp-lab/Multi-Phone-Splat.git
+git clone https://github.com/rice-exp-lab/CameraScope.git
+
+cd Multi-Phone-Splat
+git switch codex/charuco-calibration
+```
+
+The calibration work currently lives on `codex/charuco-calibration`. The branch
+switch is no longer needed after those changes are merged into the default
+branch.
+
+Depth-Anything-3 is optional when the PC is used only for capture, transfer, and
+calibration. Clone and install it before using splat generation:
+
+```powershell
+git clone https://github.com/ByteDance-Seed/Depth-Anything-3.git
+```
+
+Follow the upstream Depth-Anything-3 installation instructions to create its
+`venv`. On Windows, this project expects that environment under
+`Depth-Anything-3\venv`.
+
+### Install the dashboard
+
+From the `Multi-Phone-Splat` directory:
+
+```powershell
+npm install
+```
+
+`npm install` reads `package.json` and prepares the local Node.js project. Run it
+once after cloning and again whenever the Node dependencies change.
+
+### Install the calibration environment
+
+The calibration backend specifically looks for
+`.venv-calibration\Scripts\python.exe` inside this repository:
+
+```powershell
+py -3.11 -m venv .venv-calibration
+.\.venv-calibration\Scripts\python.exe -m pip install --upgrade pip
+.\.venv-calibration\Scripts\python.exe -m pip install -r requirements-calibration.txt
+```
+
+This installs NumPy, OpenCV with ArUco/ChArUco support, and SciPy. It is required
+for ChArUco calibration, AprilTag pose refinement, and quick recalibration, but
+not for simply opening the dashboard.
+
+### Connect the phones
+
+1. Connect each phone by USB and accept the Android debugging authorization.
+2. Run `adb devices -l` and confirm that every phone reports `device`, not
+   `unauthorized` or `offline`.
+3. Put the PC and all phones on the same LAN.
+4. Open CameraScope and leave its activity visible in the foreground.
+5. Give every phone a stable camera ID, IP address, and ADB serial in the
+   dashboard configuration.
+
+To inspect a phone's current Wi-Fi address:
+
+```powershell
+adb -s <PHONE_SERIAL> shell ip -o -4 addr show wlan0
+```
+
+When Windows Firewall prompts appear, allow Node.js, Python, and MediaMTX on the
+private lab network. CameraScope uses UDP for commands, timing, metadata, and
+video preview.
+
+### First dashboard configuration
+
+Start the dashboard, open **System Config**, and verify:
+
+- **PC IP Address**: the PC address on the same LAN as the phones.
+- **CameraScope Root**: the local CameraScope repository directory.
+- **Python Executable**: `python` or its absolute executable path.
+- **ADB Executable**: `adb` or the absolute `adb.exe` path.
+- **Output Folder**: a writable path, normally
+  `captures\multi-phone-splat`.
+- **Phone inventory**: stable camera IDs, current Wi-Fi IPs, ADB serials, and
+  enabled state.
+
+Save the configuration before starting the preview gateway or a capture.
+
 ## Dashboard
 
 ```powershell
 npm start
 ```
 
-Open `http://127.0.0.1:4173`. The dashboard provides configurable phone selection, CameraScope/Python paths, session prefix, frame count, JPEG quality, fleet-level color processing, optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts, measured frame intervals, and cross-phone timing statistics.
+`npm start` runs `node server.js`. Keep that PowerShell window open and open
+`http://127.0.0.1:4173` in a browser. Stop the server with `Ctrl+C`.
+
+The dashboard provides configurable phone selection, CameraScope/Python paths,
+session prefix, frame count, JPEG quality, fleet-level color processing,
+optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts,
+measured frame intervals, and cross-phone timing statistics.
+
+Run the automated checks after installation:
+
+```powershell
+npm test
+```
+
+### Common startup problems
+
+- `node` or `npm` is not recognized: install Node.js 20+ and reopen PowerShell.
+- The browser cannot reach port 4173: confirm that `npm start` is still running
+  and that another process is not using the port.
+- A phone reports `unauthorized`: unlock it and accept the USB debugging prompt.
+- CameraScope commands time out: confirm the app is foreground-visible, verify
+  the phone IP, and check that the PC and phone can reach each other.
+- Previews remain `WAITING`: verify the configured PC IP, allow MediaMTX through
+  the firewall, and reconnect the phone streams.
+- Calibration environment missing: recreate `.venv-calibration` using the
+  commands above.
 
 Version 0.2 adds synchronized ChArUco acquisition under **Devices > Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session validates the selected array while previews remain live. Each pose pauses the preview pipeline, phase-aligns the phones, saves one JPEG per phone, and restores the previews; **Finish + Transfer Session** performs one batched ADB transfer.
 
-After transfer, **Solve Calibration** selects a session and runs `scripts/charuco_calibrate.py` to generate OpenCV intrinsics, camera poses relative to the configured reference camera, a metric map of the fixed AprilTags, and a per-camera quality summary. Enter the measured black-square size of the AprilTags before solving. **Quick Recalibration** selects one camera, captures and transfers one new JPEG, recovers its pose from the saved tag map, and restores that camera's live preview.
+After transfer, **Solve Calibration** selects a session and runs `scripts/charuco_calibrate.py`. ChArUco observations solve the OpenCV intrinsics and initial camera poses. With those intrinsics fixed, AprilTags seen by multiple cameras refine the rig poses and produce a metric fixed-tag map; tag `0` is recorded as the expected map anchor. **Quick Recalibration** selects one camera, captures and transfers one new JPEG, recovers its pose from that saved map, and restores the camera's live preview.
 
 The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
 
@@ -37,9 +170,16 @@ The default inventory is in [config/phone-inventory.json](config/phone-inventory
 Capture, transfer, prepare images, and compute splats:
 
 ```powershell
-.\scripts\multi_phone_splat_workflow.ps1 -FrameCount 90 -Prefix take-001 -UseSequentialDa3
+.\scripts\multi_phone_splat_workflow.ps1 `
+  -FrameCount 90 `
+  -Prefix take-001 `
+  -DepthAnythingRoot C:\path\to\Depth-Anything-3 `
+  -UseSequentialDa3
 ```
 
-JPEG sequence transfer uses ADB and does not require `-PcIp`. RAW capture retains the older HTTP transfer path and does require a PC LAN address.
+JPEG sequence transfer uses ADB and does not require `-PcIp`. RAW capture
+retains the older HTTP transfer path and does require a PC LAN address. The
+PowerShell workflow currently has a lab-PC default for `DepthAnythingRoot`, so
+always provide `-DepthAnythingRoot` on a different computer.
 
 See [docs/multi-phone-splat-workflow.md](docs/multi-phone-splat-workflow.md) for operation and timing details.

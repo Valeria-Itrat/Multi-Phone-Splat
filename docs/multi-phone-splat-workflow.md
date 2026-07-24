@@ -22,7 +22,7 @@ Install the solver environment with `requirements-calibration.txt` in `.venv-cal
 - `analysis\calibration\apriltag-map.json`
 - `analysis\calibration\calibration-summary.json`
 
-The summary reports valid ChArUco views and RMS reprojection error for each camera. A provisional or unstable camera remains visible in the report and should be recaptured before the calibration is used as a final metric result.
+The summary reports valid ChArUco views and RMS reprojection error for each camera. ChArUco is the only source of intrinsics. After the initial ChArUco camera graph is solved, the solver freezes those intrinsics and jointly refines camera and fixed-tag poses from AprilTag corner observations shared by at least two cameras. It records the AprilTag RMS before and after refinement and expects tag `0` to be present in the final map. A provisional or unstable camera remains visible in the report and should be recaptured before the calibration is used as a final metric result.
 
 In **Quick Recalibration**, select a solved profile and the camera that moved. **Capture + Recalibrate Camera** pauses only that camera, records and transfers one JPEG, estimates its new pose from all mapped fixed AprilTags visible in the image, saves the update under `analysis\calibration\quick-recalibration`, and restores its preview. One known tag is sufficient for a provisional pose; two or more observations produce a ready result.
 

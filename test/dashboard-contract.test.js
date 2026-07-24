@@ -82,6 +82,7 @@ test('calibration view solves transferred sessions and exposes quick camera reca
   assert.match(server, /charuco_calibrate\.py/);
   assert.match(server, /'--mode', 'solve'/);
   assert.match(server, /'--mode', 'recalibrate'/);
+  assert.match(html, /id="aprilTagSizeM"[^>]*value="0\.17"/);
 });
 
 test('system settings expose learnable Web MIDI controls', () => {

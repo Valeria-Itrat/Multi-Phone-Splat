@@ -13,6 +13,7 @@ from typing import Any
 
 import cv2
 import numpy as np
+from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 
@@ -202,6 +203,15 @@ def pose_json(transform: np.ndarray) -> dict[str, Any]:
     }
 
 
+def pose_vector(transform: np.ndarray) -> np.ndarray:
+    rvec = cv2.Rodrigues(np.asarray(transform[:3, :3], dtype=np.float64))[0].reshape(3)
+    return np.concatenate((rvec, np.asarray(transform[:3, 3], dtype=np.float64)))
+
+
+def transform_from_vector(value: np.ndarray) -> np.ndarray:
+    return matrix_from_pose(value[:3], value[3:6])
+
+
 def solve_intrinsics(board, detections: list[dict[str, Any]], camera_ids: list[str]) -> dict[str, Any]:
     results: dict[str, Any] = {}
     for camera_id in camera_ids:
@@ -388,6 +398,7 @@ def detect_tag_poses(
     detector = cv2.aruco.ArucoDetector(dictionary, parameters)
     object_points = tag_object_points(size_m)
     observations: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    corner_observations = []
     seen_images: set[tuple[int, str]] = set()
     for row in detections:
         key = (int(row["poseIndex"]), row["cameraId"])
@@ -408,9 +419,10 @@ def detect_tag_poses(
         distortion = np.asarray(camera["distortionCoefficients"], dtype=np.float64)
         camera_from_reference = np.asarray(camera_pose["matrix4x4"], dtype=np.float64)
         for corners, marker_id in zip(marker_corners, marker_ids.reshape(-1)):
+            image_corners = np.asarray(corners, dtype=np.float32).reshape(-1, 1, 2)
             ok, rvec, tvec = cv2.solvePnP(
                 object_points,
-                np.asarray(corners, dtype=np.float32).reshape(-1, 1, 2),
+                image_corners,
                 matrix,
                 distortion,
                 flags=cv2.SOLVEPNP_IPPE_SQUARE,
@@ -423,6 +435,12 @@ def detect_tag_poses(
                 "cameraId": row["cameraId"],
                 "poseIndex": int(row["poseIndex"]),
                 "transform": reference_from_tag,
+            })
+            corner_observations.append({
+                "cameraId": row["cameraId"],
+                "poseIndex": int(row["poseIndex"]),
+                "tagId": int(marker_id),
+                "corners": image_corners.reshape(4, 2).astype(float).tolist(),
             })
 
     tags = {}
@@ -440,9 +458,121 @@ def detect_tag_poses(
         "family": dictionary_name,
         "tagSizeM": size_m,
         "referenceCameraId": extrinsics["referenceCameraId"],
+        "referenceTagId": 0,
         "tagCount": len(tags),
         "tags": tags,
+        "_cornerObservations": corner_observations,
     }
+
+
+def refine_extrinsics_with_tags(
+    intrinsics: dict[str, Any],
+    extrinsics: dict[str, Any],
+    tag_map: dict[str, Any],
+) -> dict[str, Any]:
+    observations = tag_map.pop("_cornerObservations", [])
+    reference_camera = extrinsics["referenceCameraId"]
+    shared_tags = {
+        int(tag_id) for tag_id, tag in tag_map["tags"].items()
+        if len(tag.get("seenBy", [])) >= 2
+    }
+    usable = [
+        row for row in observations
+        if row["tagId"] in shared_tags
+        and intrinsics.get(row["cameraId"], {}).get("solved")
+        and extrinsics["cameras"].get(row["cameraId"], {}).get("solved")
+    ]
+    camera_ids = sorted({
+        row["cameraId"] for row in usable if row["cameraId"] != reference_camera
+    })
+    tag_ids = sorted({row["tagId"] for row in usable})
+    if not usable or not tag_ids:
+        return {
+            "status": "insufficient_shared_tags",
+            "observationCount": len(usable),
+            "sharedTagIds": tag_ids,
+            "perCameraObservations": {},
+        }
+
+    initial_cameras = {
+        camera_id: np.asarray(extrinsics["cameras"][camera_id]["matrix4x4"], dtype=np.float64)
+        for camera_id in camera_ids
+    }
+    initial_tags = {
+        tag_id: np.asarray(tag_map["tags"][str(tag_id)]["matrix4x4"], dtype=np.float64)
+        for tag_id in tag_ids
+    }
+    camera_index = {camera_id: index for index, camera_id in enumerate(camera_ids)}
+    tag_index = {tag_id: index for index, tag_id in enumerate(tag_ids)}
+    camera_offset = 6 * len(camera_ids)
+    x0 = np.concatenate([
+        *[pose_vector(initial_cameras[camera_id]) for camera_id in camera_ids],
+        *[pose_vector(initial_tags[tag_id]) for tag_id in tag_ids],
+    ])
+    object_points = tag_object_points(float(tag_map["tagSizeM"])).reshape(4, 3)
+
+    def unpack(value):
+        cameras = {
+            reference_camera: np.eye(4, dtype=np.float64),
+            **{
+                camera_id: transform_from_vector(value[index * 6:(index + 1) * 6])
+                for camera_id, index in camera_index.items()
+            },
+        }
+        tags = {
+            tag_id: transform_from_vector(
+                value[camera_offset + index * 6:camera_offset + (index + 1) * 6]
+            )
+            for tag_id, index in tag_index.items()
+        }
+        return cameras, tags
+
+    def corner_errors(value):
+        cameras, tags = unpack(value)
+        residuals = []
+        for row in usable:
+            camera = cameras[row["cameraId"]]
+            tag = tags[row["tagId"]]
+            reference_points = (tag[:3, :3] @ object_points.T).T + tag[:3, 3]
+            calibration = intrinsics[row["cameraId"]]
+            projected, _ = cv2.projectPoints(
+                reference_points,
+                cv2.Rodrigues(camera[:3, :3])[0],
+                camera[:3, 3],
+                np.asarray(calibration["cameraMatrix"], dtype=np.float64),
+                np.asarray(calibration["distortionCoefficients"], dtype=np.float64),
+            )
+            residuals.extend(
+                (projected.reshape(4, 2) - np.asarray(row["corners"], dtype=np.float64)).reshape(-1)
+            )
+        return np.asarray(residuals, dtype=np.float64)
+
+    initial_errors = corner_errors(x0)
+    solved = least_squares(corner_errors, x0, loss="huber", f_scale=2.0, max_nfev=250)
+    refined_errors = corner_errors(solved.x)
+    cameras, tags = unpack(solved.x)
+    for camera_id, transform in cameras.items():
+        extrinsics["cameras"][camera_id].update(pose_json(transform))
+    for tag_id, transform in tags.items():
+        tag_map["tags"][str(tag_id)].update(pose_json(transform))
+
+    per_camera = {}
+    for camera_id in sorted({row["cameraId"] for row in usable}):
+        count = sum(1 for row in usable if row["cameraId"] == camera_id)
+        per_camera[camera_id] = count
+    rms = lambda values: float(np.sqrt(np.mean(np.square(values)))) if len(values) else None
+    result = {
+        "status": "ready" if solved.success else "provisional",
+        "observationCount": len(usable),
+        "sharedTagIds": tag_ids,
+        "perCameraObservations": per_camera,
+        "initialRmsReprojectionErrorPx": rms(initial_errors),
+        "refinedRmsReprojectionErrorPx": rms(refined_errors),
+        "intrinsicsFixed": True,
+    }
+    extrinsics["aprilTagRefinement"] = result
+    tag_map["poseRefinement"] = result
+    return result
 
 
 def solve_session(
@@ -460,6 +590,7 @@ def solve_session(
     poses = board_poses(board, inspection["selectedDetections"], intrinsics)
     extrinsics = solve_extrinsics(camera_ids, inspection["referenceCameraId"], poses)
     tag_map = detect_tag_poses(inspection["selectedDetections"], intrinsics, extrinsics, family, tag_size_m)
+    tag_refinement = refine_extrinsics_with_tags(intrinsics, extrinsics, tag_map)
     output_dir = session_path.parent / "analysis" / "calibration"
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = {
@@ -474,19 +605,28 @@ def solve_session(
         "schemaVersion": 1,
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "sessionId": session["id"],
-        "status": "provisional" if any(item.get("status") != "ready" for item in intrinsics.values()) else "ready",
+        "status": "ready" if (
+            all(item.get("status") == "ready" for item in intrinsics.values())
+            and extrinsics["connected"]
+            and str(tag_map["referenceTagId"]) in tag_map["tags"]
+            and tag_refinement["status"] == "ready"
+        ) else "provisional",
         "intrinsicsSolved": sum(1 for item in intrinsics.values() if item.get("solved")),
         "extrinsicsSolved": sum(1 for item in extrinsics["cameras"].values() if item.get("solved")),
         "extrinsicsConnected": extrinsics["connected"],
         "aprilTagsMapped": tag_map["tagCount"],
         "aprilTagFamily": tag_map["family"],
         "aprilTagSizeM": tag_map["tagSizeM"],
+        "referenceTagId": tag_map["referenceTagId"],
+        "referenceTagMapped": str(tag_map["referenceTagId"]) in tag_map["tags"],
+        "aprilTagPoseRefinement": tag_refinement,
         "outputs": {key: str(value.resolve()) for key, value in outputs.items()},
         "cameraQuality": {camera_id: {
             "intrinsicsStatus": intrinsics[camera_id]["status"],
             "validViews": intrinsics[camera_id].get("validViews", 0),
             "rmsReprojectionErrorPx": intrinsics[camera_id].get("rmsReprojectionErrorPx"),
             "extrinsicsStatus": extrinsics["cameras"][camera_id]["status"],
+            "tagRefinementObservations": tag_refinement["perCameraObservations"].get(camera_id, 0),
         } for camera_id in camera_ids},
     }
     summary_path = output_dir / "calibration-summary.json"
