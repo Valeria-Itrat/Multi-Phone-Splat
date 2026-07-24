@@ -195,6 +195,83 @@ def average_transforms(transforms: list[np.ndarray]) -> np.ndarray:
     return result
 
 
+def robust_threshold(values: np.ndarray, floor: float) -> float:
+    if not len(values):
+        return floor
+    center = float(np.median(values))
+    mad = float(np.median(np.abs(values - center)))
+    return max(floor, center + 3.0 * 1.4826 * mad)
+
+
+def transform_residuals(
+    transforms: list[np.ndarray],
+    center: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    translations = np.asarray([
+        np.linalg.norm(item[:3, 3] - center[:3, 3]) for item in transforms
+    ], dtype=np.float64)
+    rotations = np.asarray([
+        np.degrees(
+            Rotation.from_matrix(item[:3, :3] @ center[:3, :3].T).magnitude()
+        )
+        for item in transforms
+    ], dtype=np.float64)
+    return translations, rotations
+
+
+def robust_average_transforms(
+    transforms: list[np.ndarray],
+    translation_floor_m: float = 0.08,
+    rotation_floor_deg: float = 3.0,
+) -> tuple[np.ndarray, list[int], dict[str, Any]]:
+    if not transforms:
+        raise ValueError("Cannot robustly average an empty transform set")
+    if len(transforms) < 3:
+        center = average_transforms(transforms)
+        translations, rotations = transform_residuals(transforms, center)
+        return center, list(range(len(transforms))), {
+            "translationThresholdM": translation_floor_m,
+            "rotationThresholdDeg": rotation_floor_deg,
+            "translationRmsM": float(np.sqrt(np.mean(np.square(translations)))),
+            "rotationRmsDeg": float(np.sqrt(np.mean(np.square(rotations)))),
+        }
+
+    pair_costs = []
+    for candidate in transforms:
+        translations, rotations = transform_residuals(transforms, candidate)
+        pair_costs.append(
+            float(np.sum(translations / translation_floor_m + rotations / rotation_floor_deg))
+        )
+    center = transforms[int(np.argmin(pair_costs))]
+    inliers = list(range(len(transforms)))
+    translation_threshold = translation_floor_m
+    rotation_threshold = rotation_floor_deg
+    for _ in range(2):
+        subset = [transforms[index] for index in inliers]
+        center = average_transforms(subset)
+        translations, rotations = transform_residuals(transforms, center)
+        translation_threshold = robust_threshold(translations[inliers], translation_floor_m)
+        rotation_threshold = robust_threshold(rotations[inliers], rotation_floor_deg)
+        filtered = [
+            index for index in inliers
+            if translations[index] <= translation_threshold
+            and rotations[index] <= rotation_threshold
+        ]
+        if not filtered or filtered == inliers:
+            break
+        inliers = filtered
+    center = average_transforms([transforms[index] for index in inliers])
+    translations, rotations = transform_residuals(
+        [transforms[index] for index in inliers], center
+    )
+    return center, inliers, {
+        "translationThresholdM": float(translation_threshold),
+        "rotationThresholdDeg": float(rotation_threshold),
+        "translationRmsM": float(np.sqrt(np.mean(np.square(translations)))),
+        "rotationRmsDeg": float(np.sqrt(np.mean(np.square(rotations)))),
+    }
+
+
 def pose_json(transform: np.ndarray) -> dict[str, Any]:
     return {
         "matrix4x4": transform.tolist(),
@@ -216,6 +293,7 @@ def solve_intrinsics(board, detections: list[dict[str, Any]], camera_ids: list[s
     results: dict[str, Any] = {}
     for camera_id in camera_ids:
         rows = [row for row in detections if row["cameraId"] == camera_id and row.get("valid")]
+        candidate_count = len(rows)
         sizes = {tuple(row["imageSize"]) for row in rows}
         if len(rows) < 2 or len(sizes) != 1:
             results[camera_id] = {
@@ -225,29 +303,56 @@ def solve_intrinsics(board, detections: list[dict[str, Any]], camera_ids: list[s
             }
             continue
         image_size = next(iter(sizes))
-        corners = [np.asarray(row["charucoCorners"], dtype=np.float32).reshape(-1, 1, 2) for row in rows]
-        ids = [np.asarray(row["charucoIds"], dtype=np.int32).reshape(-1, 1) for row in rows]
         try:
-            try:
-                calibration = cv2.aruco.calibrateCameraCharucoExtended(
-                    corners, ids, board, image_size, None, None, flags=0,
-                )
-            except cv2.error:
-                focal = float(max(image_size))
-                initial_matrix = np.asarray([
-                    [focal, 0.0, image_size[0] / 2.0],
-                    [0.0, focal, image_size[1] / 2.0],
-                    [0.0, 0.0, 1.0],
-                ], dtype=np.float64)
-                calibration = cv2.aruco.calibrateCameraCharucoExtended(
-                    corners,
-                    ids,
-                    board,
-                    image_size,
-                    initial_matrix,
-                    np.zeros((5, 1), dtype=np.float64),
-                    flags=cv2.CALIB_USE_INTRINSIC_GUESS,
-            )
+            active_indices = list(range(len(rows)))
+            rejected_views = []
+            calibration = None
+            per_view_errors = np.asarray([], dtype=np.float64)
+            for _iteration in range(4):
+                active_rows = [rows[index] for index in active_indices]
+                corners = [
+                    np.asarray(row["charucoCorners"], dtype=np.float32).reshape(-1, 1, 2)
+                    for row in active_rows
+                ]
+                ids = [
+                    np.asarray(row["charucoIds"], dtype=np.int32).reshape(-1, 1)
+                    for row in active_rows
+                ]
+                try:
+                    calibration = cv2.aruco.calibrateCameraCharucoExtended(
+                        corners, ids, board, image_size, None, None, flags=0,
+                    )
+                except cv2.error:
+                    focal = float(max(image_size))
+                    initial_matrix = np.asarray([
+                        [focal, 0.0, image_size[0] / 2.0],
+                        [0.0, focal, image_size[1] / 2.0],
+                        [0.0, 0.0, 1.0],
+                    ], dtype=np.float64)
+                    calibration = cv2.aruco.calibrateCameraCharucoExtended(
+                        corners,
+                        ids,
+                        board,
+                        image_size,
+                        initial_matrix,
+                        np.zeros((5, 1), dtype=np.float64),
+                        flags=cv2.CALIB_USE_INTRINSIC_GUESS,
+                    )
+                per_view_errors = np.asarray(calibration[7], dtype=np.float64).reshape(-1)
+                threshold = robust_threshold(per_view_errors, 1.5)
+                outlier_positions = np.flatnonzero(per_view_errors > threshold)
+                if (
+                    not len(outlier_positions)
+                    or len(active_indices) - len(outlier_positions) < 8
+                    or _iteration == 3
+                ):
+                    break
+                for position in sorted(outlier_positions.tolist(), reverse=True):
+                    row_index = active_indices.pop(position)
+                    rejected_views.append({
+                        "poseIndex": int(rows[row_index]["poseIndex"]),
+                        "rmsReprojectionErrorPx": float(per_view_errors[position]),
+                    })
             rms, camera_matrix, distortion, _rvecs, _tvecs = calibration[:5]
             if not np.isfinite(rms) or float(rms) > 10.0:
                 results[camera_id] = {
@@ -259,8 +364,16 @@ def solve_intrinsics(board, detections: list[dict[str, Any]], camera_ids: list[s
                 continue
             results[camera_id] = {
                 "solved": True,
-                "status": "ready" if len(rows) >= 10 else "provisional",
-                "validViews": len(rows),
+                "status": "ready" if len(active_indices) >= 10 else "provisional",
+                "candidateViews": candidate_count,
+                "validViews": len(active_indices),
+                "acceptedPoseIndices": sorted(
+                    int(rows[index]["poseIndex"]) for index in active_indices
+                ),
+                "rejectedViews": sorted(rejected_views, key=lambda item: item["poseIndex"]),
+                "perViewRmsReprojectionErrorPx": [
+                    float(value) for value in per_view_errors
+                ],
                 "imageSize": list(image_size),
                 "rmsReprojectionErrorPx": float(rms),
                 "cameraMatrix": camera_matrix.tolist(),
@@ -277,22 +390,82 @@ def solve_intrinsics(board, detections: list[dict[str, Any]], camera_ids: list[s
     return results
 
 
-def board_poses(board, detections: list[dict[str, Any]], intrinsics: dict[str, Any]) -> dict[tuple[int, str], np.ndarray]:
+def board_poses(
+    board,
+    detections: list[dict[str, Any]],
+    intrinsics: dict[str, Any],
+) -> tuple[dict[tuple[int, str], np.ndarray], dict[str, Any]]:
     chessboard = np.asarray(board.getChessboardCorners(), dtype=np.float32)
     poses: dict[tuple[int, str], np.ndarray] = {}
+    quality: dict[str, Any] = defaultdict(lambda: {"accepted": [], "rejected": []})
     for row in detections:
         camera = intrinsics.get(row["cameraId"], {})
-        if not row.get("valid") or not camera.get("solved"):
+        pose_index = int(row["poseIndex"])
+        if (
+            not row.get("valid")
+            or not camera.get("solved")
+            or pose_index not in camera.get("acceptedPoseIndices", [])
+        ):
             continue
         ids = np.asarray(row["charucoIds"], dtype=np.int32).reshape(-1)
         object_points = chessboard[ids].reshape(-1, 1, 3)
         image_points = np.asarray(row["charucoCorners"], dtype=np.float32).reshape(-1, 1, 2)
         matrix = np.asarray(camera["cameraMatrix"], dtype=np.float64)
         distortion = np.asarray(camera["distortionCoefficients"], dtype=np.float64)
-        ok, rvec, tvec = cv2.solvePnP(object_points, image_points, matrix, distortion, flags=cv2.SOLVEPNP_ITERATIVE)
-        if ok:
-            poses[(int(row["poseIndex"]), row["cameraId"])] = matrix_from_pose(rvec, tvec)
-    return poses
+        ok, rvec, tvec, inliers = cv2.solvePnPRansac(
+            object_points,
+            image_points,
+            matrix,
+            distortion,
+            iterationsCount=300,
+            reprojectionError=3.0,
+            confidence=0.999,
+            flags=cv2.SOLVEPNP_SQPNP,
+        )
+        minimum_inliers = max(6, int(np.ceil(len(object_points) * 0.6)))
+        if not ok or inliers is None or len(inliers) < minimum_inliers:
+            quality[row["cameraId"]]["rejected"].append({
+                "poseIndex": pose_index,
+                "reason": "insufficient_pnp_inliers",
+                "cornerCount": int(len(object_points)),
+                "inlierCount": int(len(inliers)) if inliers is not None else 0,
+            })
+            continue
+        inlier_indices = inliers.reshape(-1)
+        rvec, tvec = cv2.solvePnPRefineLM(
+            object_points[inlier_indices],
+            image_points[inlier_indices],
+            matrix,
+            distortion,
+            rvec,
+            tvec,
+        )
+        transform = matrix_from_pose(rvec, tvec)
+        errors = reprojection_errors(
+            object_points[inlier_indices].reshape(-1, 3),
+            image_points[inlier_indices].reshape(-1, 2),
+            transform,
+            matrix,
+            distortion,
+        )
+        rms = float(np.sqrt(np.mean(np.square(errors))))
+        if rms > 3.0:
+            quality[row["cameraId"]]["rejected"].append({
+                "poseIndex": pose_index,
+                "reason": "high_reprojection_error",
+                "cornerCount": int(len(object_points)),
+                "inlierCount": int(len(inliers)),
+                "rmsReprojectionErrorPx": rms,
+            })
+            continue
+        poses[(pose_index, row["cameraId"])] = transform
+        quality[row["cameraId"]]["accepted"].append({
+            "poseIndex": pose_index,
+            "cornerCount": int(len(object_points)),
+            "inlierCount": int(len(inliers)),
+            "rmsReprojectionErrorPx": rms,
+        })
+    return poses, dict(quality)
 
 
 def solve_extrinsics(
@@ -314,10 +487,21 @@ def solve_extrinsics(
                 observations.append(right_pose @ np.linalg.inv(left_pose))
                 shared.append(pose_index)
             if observations:
+                transform, inlier_indices, robust_metrics = robust_average_transforms(
+                    observations
+                )
+                inlier_poses = [shared[index] for index in inlier_indices]
+                rejected_poses = [
+                    pose_index for index, pose_index in enumerate(shared)
+                    if index not in inlier_indices
+                ]
                 pair_edges[(left, right)] = {
-                    "transform": average_transforms(observations),
-                    "observations": len(observations),
-                    "poseIndices": shared,
+                    "transform": transform,
+                    "observations": len(inlier_indices),
+                    "totalObservations": len(observations),
+                    "poseIndices": inlier_poses,
+                    "rejectedPoseIndices": rejected_poses,
+                    **robust_metrics,
                 }
 
     camera_to_reference: dict[str, np.ndarray] = {reference: np.eye(4, dtype=np.float64)}
@@ -347,7 +531,11 @@ def solve_extrinsics(
         "cameraA": left,
         "cameraB": right,
         "sharedPoses": edge["observations"],
+        "totalSharedPoses": edge["totalObservations"],
         "poseIndices": edge["poseIndices"],
+        "rejectedPoseIndices": edge["rejectedPoseIndices"],
+        "translationRmsM": edge["translationRmsM"],
+        "rotationRmsDeg": edge["rotationRmsDeg"],
         "cameraBFromCameraA": pose_json(edge["transform"]),
     } for (left, right), edge in pair_edges.items()]
     return {
@@ -444,16 +632,34 @@ def detect_tag_poses(
             })
 
     tags = {}
+    accepted_observation_keys = set()
     for marker_id, rows in sorted(observations.items()):
-        transform = average_transforms([row["transform"] for row in rows])
+        transform, inlier_indices, robust_metrics = robust_average_transforms(
+            [row["transform"] for row in rows],
+            translation_floor_m=0.15,
+            rotation_floor_deg=8.0,
+        )
+        accepted_rows = [rows[index] for index in inlier_indices]
+        for row in accepted_rows:
+            accepted_observation_keys.add((
+                int(marker_id), row["cameraId"], int(row["poseIndex"])
+            ))
+        seen_by = sorted({row["cameraId"] for row in accepted_rows})
         tags[str(marker_id)] = {
             "id": marker_id,
-            "observations": len(rows),
-            "status": "ready" if len(rows) >= 3 else "provisional",
-            "seenBy": sorted({row["cameraId"] for row in rows}),
-            "poseIndices": sorted({row["poseIndex"] for row in rows}),
+            "observations": len(accepted_rows),
+            "detectedObservations": len(rows),
+            "rejectedObservations": len(rows) - len(accepted_rows),
+            "status": "ready" if len(accepted_rows) >= 3 and len(seen_by) >= 2 else "provisional",
+            "seenBy": seen_by,
+            "poseIndices": sorted({row["poseIndex"] for row in accepted_rows}),
+            "initialPoseRobustness": robust_metrics,
             **pose_json(transform),
         }
+    corner_observations = [
+        row for row in corner_observations
+        if (row["tagId"], row["cameraId"], row["poseIndex"]) in accepted_observation_keys
+    ]
     return {
         "family": dictionary_name,
         "tagSizeM": size_m,
@@ -527,10 +733,10 @@ def refine_extrinsics_with_tags(
         }
         return cameras, tags
 
-    def corner_errors(value):
+    def corner_errors(value, rows=usable):
         cameras, tags = unpack(value)
         residuals = []
-        for row in usable:
+        for row in rows:
             camera = cameras[row["cameraId"]]
             tag = tags[row["tagId"]]
             reference_points = (tag[:3, :3] @ object_points.T).T + tag[:3, 3]
@@ -547,9 +753,39 @@ def refine_extrinsics_with_tags(
             )
         return np.asarray(residuals, dtype=np.float64)
 
-    initial_errors = corner_errors(x0)
-    solved = least_squares(corner_errors, x0, loss="huber", f_scale=2.0, max_nfev=250)
-    refined_errors = corner_errors(solved.x)
+    initial_errors = corner_errors(x0, usable)
+    first_pass = least_squares(
+        lambda value: corner_errors(value, usable),
+        x0,
+        loss="huber",
+        f_scale=2.0,
+        max_nfev=250,
+    )
+    first_pass_errors = corner_errors(first_pass.x, usable).reshape(len(usable), 8)
+    observation_rms = np.sqrt(np.mean(np.square(first_pass_errors), axis=1))
+    observation_threshold = robust_threshold(observation_rms, 4.0)
+    accepted_indices = np.flatnonzero(observation_rms <= observation_threshold).tolist()
+    if len(accepted_indices) < max(3, int(np.ceil(len(usable) * 0.6))):
+        accepted_indices = list(range(len(usable)))
+    filtered_usable = [usable[index] for index in accepted_indices]
+    rejected_observations = [
+        {
+            "cameraId": row["cameraId"],
+            "poseIndex": int(row["poseIndex"]),
+            "tagId": int(row["tagId"]),
+            "rmsReprojectionErrorPx": float(observation_rms[index]),
+        }
+        for index, row in enumerate(usable)
+        if index not in accepted_indices
+    ]
+    solved = least_squares(
+        lambda value: corner_errors(value, filtered_usable),
+        first_pass.x,
+        loss="huber",
+        f_scale=2.0,
+        max_nfev=250,
+    )
+    refined_errors = corner_errors(solved.x, filtered_usable)
     cameras, tags = unpack(solved.x)
     for camera_id, transform in cameras.items():
         extrinsics["cameras"][camera_id].update(pose_json(transform))
@@ -557,22 +793,100 @@ def refine_extrinsics_with_tags(
         tag_map["tags"][str(tag_id)].update(pose_json(transform))
 
     per_camera = {}
-    for camera_id in sorted({row["cameraId"] for row in usable}):
-        count = sum(1 for row in usable if row["cameraId"] == camera_id)
-        per_camera[camera_id] = count
+    per_camera_rms = {}
+    per_tag_rms = {}
+    final_error_rows = refined_errors.reshape(len(filtered_usable), 8)
+    final_observation_rms = np.sqrt(np.mean(np.square(final_error_rows), axis=1))
+    for camera_id in sorted({row["cameraId"] for row in filtered_usable}):
+        indices = [
+            index for index, row in enumerate(filtered_usable)
+            if row["cameraId"] == camera_id
+        ]
+        per_camera[camera_id] = len(indices)
+        per_camera_rms[camera_id] = float(
+            np.sqrt(np.mean(np.square(final_error_rows[indices])))
+        )
+    for tag_id in sorted({row["tagId"] for row in filtered_usable}):
+        indices = [
+            index for index, row in enumerate(filtered_usable)
+            if row["tagId"] == tag_id
+        ]
+        seen_by = sorted({filtered_usable[index]["cameraId"] for index in indices})
+        per_tag_rms[str(tag_id)] = float(
+            np.sqrt(np.mean(np.square(final_error_rows[indices])))
+        )
+        tag = tag_map["tags"][str(tag_id)]
+        tag["refinementObservations"] = len(indices)
+        tag["refinementSeenBy"] = seen_by
+        tag["refinedRmsReprojectionErrorPx"] = per_tag_rms[str(tag_id)]
+        tag["status"] = (
+            "ready"
+            if len(indices) >= 3 and len(seen_by) >= 2
+            else "provisional"
+        )
     rms = lambda values: float(np.sqrt(np.mean(np.square(values)))) if len(values) else None
     result = {
         "status": "ready" if solved.success else "provisional",
-        "observationCount": len(usable),
+        "candidateObservationCount": len(usable),
+        "observationCount": len(filtered_usable),
+        "rejectedObservationCount": len(rejected_observations),
+        "rejectedObservations": rejected_observations,
+        "observationRejectionThresholdPx": float(observation_threshold),
         "sharedTagIds": tag_ids,
         "perCameraObservations": per_camera,
+        "perCameraRmsReprojectionErrorPx": per_camera_rms,
+        "perTagRmsReprojectionErrorPx": per_tag_rms,
         "initialRmsReprojectionErrorPx": rms(initial_errors),
+        "firstPassRmsReprojectionErrorPx": rms(first_pass_errors),
         "refinedRmsReprojectionErrorPx": rms(refined_errors),
         "intrinsicsFixed": True,
     }
     extrinsics["aprilTagRefinement"] = result
     tag_map["poseRefinement"] = result
     return result
+
+
+def rebase_to_reference_tag(
+    extrinsics: dict[str, Any],
+    tag_map: dict[str, Any],
+    reference_tag_id: int = 0,
+) -> None:
+    reference_tag = tag_map["tags"].get(str(reference_tag_id))
+    if not reference_tag:
+        raise ValueError(
+            f"Reference AprilTag {reference_tag_id} was not mapped; "
+            "capture it from at least one calibrated camera"
+        )
+    initial_reference_camera = extrinsics["referenceCameraId"]
+    initial_reference_from_tag0 = np.asarray(reference_tag["matrix4x4"], dtype=np.float64)
+    tag0_from_initial_reference = np.linalg.inv(initial_reference_from_tag0)
+
+    for camera_id, camera in extrinsics["cameras"].items():
+        if not camera.get("solved"):
+            continue
+        camera_from_initial_reference = np.asarray(camera["matrix4x4"], dtype=np.float64)
+        camera.update(pose_json(camera_from_initial_reference @ initial_reference_from_tag0))
+        camera["wasInitialReference"] = camera_id == initial_reference_camera
+        if camera.get("status") == "reference":
+            camera["status"] = "ready"
+    for tag in tag_map["tags"].values():
+        initial_reference_from_tag = np.asarray(tag["matrix4x4"], dtype=np.float64)
+        tag.update(pose_json(tag0_from_initial_reference @ initial_reference_from_tag))
+
+    extrinsics.pop("referenceCameraId", None)
+    tag_map.pop("referenceCameraId", None)
+    extrinsics.update({
+        "initialReferenceCameraId": initial_reference_camera,
+        "referenceTagId": reference_tag_id,
+        "coordinateFrame": f"apriltag:{reference_tag_id}",
+        "poseConvention": "cameraFromReferenceTag",
+    })
+    tag_map.update({
+        "initialReferenceCameraId": initial_reference_camera,
+        "referenceTagId": reference_tag_id,
+        "coordinateFrame": f"apriltag:{reference_tag_id}",
+        "poseConvention": "referenceTagFromTag",
+    })
 
 
 def solve_session(
@@ -587,10 +901,14 @@ def solve_session(
     board, _detector = make_detector(session["board"])
     camera_ids = [camera["id"] for camera in session["cameras"]]
     intrinsics = solve_intrinsics(board, inspection["selectedDetections"], camera_ids)
-    poses = board_poses(board, inspection["selectedDetections"], intrinsics)
+    poses, board_pose_quality = board_poses(
+        board, inspection["selectedDetections"], intrinsics
+    )
     extrinsics = solve_extrinsics(camera_ids, inspection["referenceCameraId"], poses)
+    extrinsics["boardPoseQuality"] = board_pose_quality
     tag_map = detect_tag_poses(inspection["selectedDetections"], intrinsics, extrinsics, family, tag_size_m)
     tag_refinement = refine_extrinsics_with_tags(intrinsics, extrinsics, tag_map)
+    rebase_to_reference_tag(extrinsics, tag_map, reference_tag_id=0)
     output_dir = session_path.parent / "analysis" / "calibration"
     output_dir.mkdir(parents=True, exist_ok=True)
     outputs = {
@@ -601,6 +919,10 @@ def solve_session(
     outputs["intrinsics"].write_text(json.dumps({"sessionId": session["id"], "cameras": intrinsics}, indent=2), encoding="utf-8")
     outputs["extrinsics"].write_text(json.dumps({"sessionId": session["id"], **extrinsics}, indent=2), encoding="utf-8")
     outputs["aprilTagMap"].write_text(json.dumps({"sessionId": session["id"], **tag_map}, indent=2), encoding="utf-8")
+    reference_tag = tag_map["tags"].get(str(tag_map["referenceTagId"]))
+    ready_tag_count = sum(
+        1 for tag in tag_map["tags"].values() if tag.get("status") == "ready"
+    )
     summary = {
         "schemaVersion": 1,
         "createdAt": datetime.now(timezone.utc).isoformat(),
@@ -608,25 +930,43 @@ def solve_session(
         "status": "ready" if (
             all(item.get("status") == "ready" for item in intrinsics.values())
             and extrinsics["connected"]
-            and str(tag_map["referenceTagId"]) in tag_map["tags"]
+            and reference_tag is not None
+            and reference_tag.get("status") == "ready"
             and tag_refinement["status"] == "ready"
         ) else "provisional",
         "intrinsicsSolved": sum(1 for item in intrinsics.values() if item.get("solved")),
         "extrinsicsSolved": sum(1 for item in extrinsics["cameras"].values() if item.get("solved")),
         "extrinsicsConnected": extrinsics["connected"],
         "aprilTagsMapped": tag_map["tagCount"],
+        "aprilTagsReady": ready_tag_count,
+        "aprilTagsProvisional": tag_map["tagCount"] - ready_tag_count,
         "aprilTagFamily": tag_map["family"],
         "aprilTagSizeM": tag_map["tagSizeM"],
         "referenceTagId": tag_map["referenceTagId"],
-        "referenceTagMapped": str(tag_map["referenceTagId"]) in tag_map["tags"],
+        "referenceTagMapped": reference_tag is not None,
+        "referenceTagStatus": reference_tag.get("status") if reference_tag else "not_mapped",
+        "coordinateFrame": tag_map["coordinateFrame"],
+        "robustEstimation": {
+            "intrinsicViewFiltering": True,
+            "charucoPoseRansac": True,
+            "pairwiseTransformFiltering": True,
+            "aprilTagHuberRefinement": True,
+            "aprilTagObservationFiltering": True,
+        },
         "aprilTagPoseRefinement": tag_refinement,
         "outputs": {key: str(value.resolve()) for key, value in outputs.items()},
         "cameraQuality": {camera_id: {
             "intrinsicsStatus": intrinsics[camera_id]["status"],
             "validViews": intrinsics[camera_id].get("validViews", 0),
+            "rejectedIntrinsicViews": len(intrinsics[camera_id].get("rejectedViews", [])),
             "rmsReprojectionErrorPx": intrinsics[camera_id].get("rmsReprojectionErrorPx"),
             "extrinsicsStatus": extrinsics["cameras"][camera_id]["status"],
+            "acceptedBoardPoses": len(board_pose_quality.get(camera_id, {}).get("accepted", [])),
+            "rejectedBoardPoses": len(board_pose_quality.get(camera_id, {}).get("rejected", [])),
             "tagRefinementObservations": tag_refinement["perCameraObservations"].get(camera_id, 0),
+            "tagRefinementRmsReprojectionErrorPx": tag_refinement.get(
+                "perCameraRmsReprojectionErrorPx", {}
+            ).get(camera_id),
         } for camera_id in camera_ids},
     }
     summary_path = output_dir / "calibration-summary.json"
@@ -635,62 +975,337 @@ def solve_session(
     return summary
 
 
-def quick_recalibrate(calibration_path: Path, camera_id: str, image_path: Path) -> dict[str, Any]:
+def camera_center(transform: np.ndarray) -> np.ndarray:
+    return -transform[:3, :3].T @ transform[:3, 3]
+
+
+def pose_delta(candidate: np.ndarray, baseline: np.ndarray) -> tuple[float, float]:
+    rotation_delta = candidate[:3, :3] @ baseline[:3, :3].T
+    cosine = np.clip((np.trace(rotation_delta) - 1.0) / 2.0, -1.0, 1.0)
+    return (
+        float(np.linalg.norm(camera_center(candidate) - camera_center(baseline))),
+        float(np.degrees(np.arccos(cosine))),
+    )
+
+
+def detect_apriltags(
+    image_path: Path,
+    detector,
+) -> list[dict[str, Any]]:
+    image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f"Image could not be decoded: {image_path}")
+    corners, ids, _rejected = detector.detectMarkers(image)
+    if ids is None:
+        return []
+    return [
+        {
+            "tagId": int(marker_id),
+            "corners": np.asarray(marker_corners, dtype=np.float64).reshape(4, 2),
+        }
+        for marker_corners, marker_id in zip(corners, ids.reshape(-1))
+    ]
+
+
+def tag_points_in_reference(tag: dict[str, Any], local_points: np.ndarray) -> np.ndarray:
+    reference_from_tag = np.asarray(tag["matrix4x4"], dtype=np.float64)
+    return (
+        reference_from_tag[:3, :3] @ local_points.T
+    ).T + reference_from_tag[:3, 3]
+
+
+def reprojection_errors(
+    object_points: np.ndarray,
+    image_points: np.ndarray,
+    camera_from_reference: np.ndarray,
+    matrix: np.ndarray,
+    distortion: np.ndarray,
+) -> np.ndarray:
+    rvec = cv2.Rodrigues(camera_from_reference[:3, :3])[0]
+    projected, _ = cv2.projectPoints(
+        object_points,
+        rvec,
+        camera_from_reference[:3, 3],
+        matrix,
+        distortion,
+    )
+    return np.linalg.norm(projected.reshape(-1, 2) - image_points.reshape(-1, 2), axis=1)
+
+
+def quick_recalibrate(
+    calibration_path: Path,
+    camera_id: str,
+    image_paths: dict[str, Path],
+) -> dict[str, Any]:
     summary = load_json(calibration_path)
     intrinsics_payload = load_json(Path(summary["outputs"]["intrinsics"]))
+    extrinsics_payload = load_json(Path(summary["outputs"]["extrinsics"]))
     tag_map = load_json(Path(summary["outputs"]["aprilTagMap"]))
     camera = intrinsics_payload["cameras"].get(camera_id, {})
     if not camera.get("solved"):
         raise ValueError(f"No solved intrinsics are available for {camera_id}")
-    image = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
-    if image is None:
-        raise ValueError(f"Image could not be decoded: {image_path}")
+    if camera_id not in image_paths:
+        raise ValueError(f"No recalibration image was supplied for {camera_id}")
+
     dictionary = dictionary_from_name(tag_map["family"])
-    detector = cv2.aruco.ArucoDetector(dictionary, cv2.aruco.DetectorParameters())
-    corners, ids, _rejected = detector.detectMarkers(image)
-    if ids is None:
-        raise ValueError("No AprilTags were detected in the recalibration image")
+    parameters = cv2.aruco.DetectorParameters()
+    parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+    detector = cv2.aruco.ArucoDetector(dictionary, parameters)
+    local_points = tag_object_points(float(tag_map["tagSizeM"])).reshape(4, 3)
+    detections = {
+        current_camera_id: detect_apriltags(image_path, detector)
+        for current_camera_id, image_path in image_paths.items()
+    }
+
+    array_cameras = {}
+    live_validated_tags: set[int] = set()
+    for current_camera_id, rows in detections.items():
+        if current_camera_id == camera_id:
+            continue
+        current_intrinsics = intrinsics_payload["cameras"].get(current_camera_id, {})
+        current_extrinsics = extrinsics_payload["cameras"].get(current_camera_id, {})
+        if not current_intrinsics.get("solved") or not current_extrinsics.get("solved"):
+            array_cameras[current_camera_id] = {
+                "status": "unavailable",
+                "detectedTags": len(rows),
+                "validatedTagIds": [],
+            }
+            continue
+        current_matrix = np.asarray(current_intrinsics["cameraMatrix"], dtype=np.float64)
+        current_distortion = np.asarray(
+            current_intrinsics["distortionCoefficients"], dtype=np.float64
+        )
+        current_pose = np.asarray(current_extrinsics["matrix4x4"], dtype=np.float64)
+        marker_results = []
+        all_errors = []
+        for row in rows:
+            known = tag_map["tags"].get(str(row["tagId"]))
+            if not known or len(known.get("seenBy", [])) < 2:
+                continue
+            errors = reprojection_errors(
+                tag_points_in_reference(known, local_points),
+                row["corners"],
+                current_pose,
+                current_matrix,
+                current_distortion,
+            )
+            rms = float(np.sqrt(np.mean(np.square(errors))))
+            marker_results.append({"tagId": row["tagId"], "rmsReprojectionErrorPx": rms})
+            all_errors.extend(errors.tolist())
+            if rms <= 4.0:
+                live_validated_tags.add(row["tagId"])
+        camera_rms = (
+            float(np.sqrt(np.mean(np.square(all_errors)))) if all_errors else None
+        )
+        status = (
+            "no_shared_tags"
+            if camera_rms is None
+            else "ready"
+            if camera_rms <= 4.0
+            else "warning"
+            if camera_rms <= 8.0
+            else "drift_suspected"
+        )
+        array_cameras[current_camera_id] = {
+            "status": status,
+            "detectedTags": len(rows),
+            "validatedTagIds": sorted(
+                row["tagId"]
+                for row in marker_results
+                if row["rmsReprojectionErrorPx"] <= 4.0
+            ),
+            "rmsReprojectionErrorPx": camera_rms,
+            "tagResiduals": marker_results,
+        }
+
+    target_rows = detections[camera_id]
+    if not target_rows:
+        raise ValueError("No AprilTags were detected in the target camera image")
+    accepted_rows = []
+    rejected_tags = []
+    detected_tag_ids = sorted({row["tagId"] for row in target_rows})
+    for row in target_rows:
+        known = tag_map["tags"].get(str(row["tagId"]))
+        if not known:
+            rejected_tags.append({"tagId": row["tagId"], "reason": "not_in_map"})
+            continue
+        if len(known.get("seenBy", [])) < 2:
+            rejected_tags.append({
+                "tagId": row["tagId"],
+                "reason": "single_camera_map",
+                "seenBy": known.get("seenBy", []),
+            })
+            continue
+        accepted_rows.append({
+            **row,
+            "objectPoints": tag_points_in_reference(known, local_points),
+            "liveValidated": row["tagId"] in live_validated_tags,
+        })
+    if not accepted_rows:
+        raise ValueError(
+            "The target camera sees no AprilTags mapped by at least two cameras"
+        )
+
     matrix = np.asarray(camera["cameraMatrix"], dtype=np.float64)
     distortion = np.asarray(camera["distortionCoefficients"], dtype=np.float64)
-    object_points = tag_object_points(float(tag_map["tagSizeM"]))
-    candidates = []
-    used_tags = []
-    for marker_corners, marker_id in zip(corners, ids.reshape(-1)):
-        known = tag_map["tags"].get(str(int(marker_id)))
-        if not known:
-            continue
+    object_points = np.concatenate([row["objectPoints"] for row in accepted_rows]).astype(np.float64)
+    image_points = np.concatenate([row["corners"] for row in accepted_rows]).astype(np.float64)
+    point_tag_ids = np.concatenate([
+        np.full(4, row["tagId"], dtype=np.int32) for row in accepted_rows
+    ])
+
+    if len(accepted_rows) == 1:
+        known = tag_map["tags"][str(accepted_rows[0]["tagId"])]
         ok, rvec, tvec = cv2.solvePnP(
-            object_points,
-            np.asarray(marker_corners, dtype=np.float32).reshape(-1, 1, 2),
+            local_points,
+            accepted_rows[0]["corners"],
             matrix,
             distortion,
             flags=cv2.SOLVEPNP_IPPE_SQUARE,
         )
         if not ok:
-            continue
+            raise ValueError("Single-tag pose estimation failed")
         camera_from_tag = matrix_from_pose(rvec, tvec)
-        reference_from_tag = np.asarray(known["matrix4x4"], dtype=np.float64)
-        candidates.append(camera_from_tag @ np.linalg.inv(reference_from_tag))
-        used_tags.append(int(marker_id))
-    if not candidates:
-        raise ValueError("Detected tags are not present in the saved rig map")
-    camera_from_reference = average_transforms(candidates)
-    result = {
-        "schemaVersion": 1,
-        "createdAt": datetime.now(timezone.utc).isoformat(),
-        "sessionId": summary["sessionId"],
-        "cameraId": camera_id,
-        "imagePath": str(image_path.resolve()),
-        "usedTagIds": sorted(set(used_tags)),
-        "observationCount": len(candidates),
-        "status": "ready" if len(candidates) >= 2 else "provisional",
-        **pose_json(camera_from_reference),
-    }
+        camera_from_reference_tag = camera_from_tag @ np.linalg.inv(
+            np.asarray(known["matrix4x4"], dtype=np.float64)
+        )
+        inlier_indices = np.arange(4, dtype=np.int32)
+        used_tag_ids = [accepted_rows[0]["tagId"]]
+    else:
+        ok, rvec, tvec, inliers = cv2.solvePnPRansac(
+            object_points,
+            image_points,
+            matrix,
+            distortion,
+            iterationsCount=500,
+            reprojectionError=4.0,
+            confidence=0.999,
+            flags=cv2.SOLVEPNP_SQPNP,
+        )
+        if not ok or inliers is None or len(inliers) < 4:
+            raise ValueError("Robust multi-tag pose estimation failed")
+        inlier_indices = inliers.reshape(-1)
+        inlier_counts = {
+            int(tag_id): int(np.count_nonzero(point_tag_ids[inlier_indices] == tag_id))
+            for tag_id in sorted(set(point_tag_ids.tolist()))
+        }
+        used_tag_ids = sorted(
+            tag_id for tag_id, count in inlier_counts.items() if count >= 3
+        )
+        if not used_tag_ids:
+            raise ValueError("No complete AprilTag survived robust pose filtering")
+        keep = np.isin(point_tag_ids, used_tag_ids)
+        kept_object_points = object_points[keep]
+        kept_image_points = image_points[keep]
+        ok, rvec, tvec = cv2.solvePnP(
+            kept_object_points,
+            kept_image_points,
+            matrix,
+            distortion,
+            rvec,
+            tvec,
+            True,
+            flags=cv2.SOLVEPNP_ITERATIVE,
+        )
+        if not ok:
+            raise ValueError("Joint multi-tag pose refinement failed")
+        rvec, tvec = cv2.solvePnPRefineLM(
+            kept_object_points,
+            kept_image_points,
+            matrix,
+            distortion,
+            rvec,
+            tvec,
+        )
+        camera_from_reference_tag = matrix_from_pose(rvec, tvec)
+        for row in accepted_rows:
+            if row["tagId"] not in used_tag_ids:
+                rejected_tags.append({"tagId": row["tagId"], "reason": "ransac_outlier"})
+
+    final_rows = [row for row in accepted_rows if row["tagId"] in used_tag_ids]
+    final_object_points = np.concatenate([row["objectPoints"] for row in final_rows])
+    final_image_points = np.concatenate([row["corners"] for row in final_rows])
+    final_errors = reprojection_errors(
+        final_object_points,
+        final_image_points,
+        camera_from_reference_tag,
+        matrix,
+        distortion,
+    )
+    rms = float(np.sqrt(np.mean(np.square(final_errors))))
+    tag_residuals = []
+    for row in final_rows:
+        errors = reprojection_errors(
+            row["objectPoints"],
+            row["corners"],
+            camera_from_reference_tag,
+            matrix,
+            distortion,
+        )
+        tag_residuals.append({
+            "tagId": row["tagId"],
+            "rmsReprojectionErrorPx": float(np.sqrt(np.mean(np.square(errors)))),
+            "liveValidated": row["liveValidated"],
+        })
+
+    previous = extrinsics_payload["cameras"].get(camera_id, {})
+    previous_pose = (
+        np.asarray(previous["matrix4x4"], dtype=np.float64)
+        if previous.get("solved")
+        else None
+    )
+    position_delta_m, rotation_delta_deg = (
+        pose_delta(camera_from_reference_tag, previous_pose)
+        if previous_pose is not None
+        else (None, None)
+    )
+    ready_stationary = sum(
+        1 for item in array_cameras.values() if item["status"] == "ready"
+    )
+    status = (
+        "ready"
+        if len(used_tag_ids) >= 2 and rms <= 4.0 and ready_stationary >= 1
+        else "provisional"
+    )
     output_dir = calibration_path.parent / "quick-recalibration"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{camera_id}-{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
+    result = {
+        "schemaVersion": 2,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "sessionId": summary["sessionId"],
+        "cameraId": camera_id,
+        "captureMode": "multi_camera_array",
+        "imagePaths": {
+            current_camera_id: str(image_path.resolve())
+            for current_camera_id, image_path in sorted(image_paths.items())
+        },
+        "detectedTagIds": detected_tag_ids,
+        "usedTagIds": used_tag_ids,
+        "rejectedTags": rejected_tags,
+        "observationCount": len(used_tag_ids),
+        "inlierCornerCount": int(len(inlier_indices)),
+        "totalCornerCount": int(len(object_points)),
+        "rmsReprojectionErrorPx": rms,
+        "tagResiduals": tag_residuals,
+        "positionDeltaM": position_delta_m,
+        "rotationDeltaDeg": rotation_delta_deg,
+        "arrayValidation": {
+            "capturedCameraCount": len(image_paths),
+            "stationaryCameraCount": len(array_cameras),
+            "readyStationaryCameraCount": ready_stationary,
+            "liveValidatedTagIds": sorted(live_validated_tags),
+            "cameras": array_cameras,
+        },
+        "status": status,
+        "referenceTagId": int(tag_map.get("referenceTagId", 0)),
+        "coordinateFrame": tag_map.get("coordinateFrame", "apriltag:0"),
+        "poseConvention": "cameraFromReferenceTag",
+        "previousMatrix4x4": previous.get("matrix4x4"),
+        "outputPath": str(output_path.resolve()),
+        **pose_json(camera_from_reference_tag),
+    }
     output_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
-    result["outputPath"] = str(output_path.resolve())
     return result
 
 
@@ -705,11 +1320,20 @@ def main() -> int:
     parser.add_argument("--calibration", type=Path, help="Path to calibration-summary.json")
     parser.add_argument("--camera-id", help="Camera to update during quick recalibration")
     parser.add_argument("--image", type=Path, help="New camera image containing a mapped AprilTag")
+    parser.add_argument("--image-set", type=Path, help="JSON manifest containing one recalibration image per camera")
     args = parser.parse_args()
     if args.mode == "recalibrate":
-        if not args.calibration or not args.camera_id or not args.image:
-            parser.error("recalibrate requires --calibration, --camera-id, and --image")
-        print(json.dumps(quick_recalibrate(args.calibration.resolve(), args.camera_id, args.image.resolve()), indent=2))
+        if not args.calibration or not args.camera_id or (not args.image and not args.image_set):
+            parser.error("recalibrate requires --calibration, --camera-id, and --image-set or --image")
+        if args.image_set:
+            manifest = load_json(args.image_set.resolve())
+            image_paths = {
+                str(item["cameraId"]): Path(item["imagePath"]).resolve()
+                for item in manifest.get("images", [])
+            }
+        else:
+            image_paths = {args.camera_id: args.image.resolve()}
+        print(json.dumps(quick_recalibrate(args.calibration.resolve(), args.camera_id, image_paths), indent=2))
         return 0
     if not args.session:
         parser.error("inspect and solve require --session")

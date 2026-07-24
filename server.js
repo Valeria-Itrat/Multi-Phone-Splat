@@ -47,7 +47,7 @@ const DEFAULTS = {
   iso: 100, exposureMs: 8, frameRate: 30, duration: 5, cameraFacing: 'rear', captureKind: 'yuv-jpeg', jpegQuality: 90,
   frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, intervalMode: 'auto', syncSamples: 30,
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
-  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1',
+  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000,
   colorProcessing: cloneColorProcessing(DEFAULT_COLOR_PROCESSING), charuco: { ...DEFAULT_CHARUCO }
 };
 let config = loadConfig();
@@ -64,6 +64,17 @@ const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.camera
 const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
 const CALIBRATION_SCRIPT = path.join(ROOT, 'scripts', 'charuco_calibrate.py');
 let calibrationJob = { state: 'idle', mode: null, phase: 'Ready', result: null, failure: null };
+let charucoAutoCapture = {
+  active: false,
+  intervalMs: Number(config.charucoAutoIntervalMs || 2000),
+  timer: null,
+  sessionId: null,
+  status: 'idle',
+  nextCaptureAt: null,
+  lastCapturedAt: null,
+  captureCount: 0,
+  failure: null
+};
 
 function routeFor(index) {
   return { name: `cam-${index + 1}`, videoPort: VIDEO_PORT_BASE + index * 2, metadataPort: META_PORT_BASE + index * 2, webrtcUrl: `http://127.0.0.1:8889/cam-${index + 1}?controls=false&muted=true&autoplay=true&playsInline=true` };
@@ -243,7 +254,7 @@ function latestStoredCapture() {
 function createJob(mode = null) {
   const phoneCount = selectedPhones(config || DEFAULTS).length;
   const frameCount = Number(config?.frameCount || DEFAULTS.frameCount);
-  const captureMode = mode === 'capture' || mode === 'full' || mode === 'calibration';
+  const captureMode = mode === 'capture' || mode === 'capture-transfer' || mode === 'full' || mode === 'calibration';
   const stored = mode ? null : latestStoredCapture();
   return {
     state: mode ? 'running' : 'idle', mode, phase: mode ? 'Initializing workflow' : stored ? 'Last capture ready' : 'Ready', progress: mode ? 2 : 0,
@@ -286,10 +297,118 @@ const captureService = new CameraScopeCaptureService({
   stage: setJobStage
 });
 
-function runWorkflow(mode) {
+function splatCalibrationSummary(sessionId) {
+  const session = calibrationSessionById(sessionId);
+  const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
+  if (!fs.existsSync(summaryPath)) throw new Error('Generate the selected calibration profile before computing splats');
+  const summary = readJsonFile(summaryPath);
+  if (!summary.referenceTagMapped || summary.coordinateFrame !== 'apriltag:0') {
+    throw new Error('The selected calibration profile is not anchored to AprilTag 0');
+  }
+  for (const output of ['intrinsics', 'extrinsics']) {
+    if (!summary.outputs?.[output] || !fs.existsSync(summary.outputs[output])) {
+      throw new Error(`The selected calibration profile is missing ${output}.json`);
+    }
+  }
+  return { session, summary, summaryPath };
+}
+
+function splatInputSessions() {
+  const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+  const framesRoot = path.join(outputRoot, 'frames');
+  if (!fs.existsSync(framesRoot)) return { defaultSession: null, sessions: [] };
+  const calibrationFrameSessions = new Set();
+  const calibrationRoot = path.join(outputRoot, 'calibration');
+  if (fs.existsSync(calibrationRoot)) {
+    for (const entry of fs.readdirSync(calibrationRoot, { withFileTypes: true })) {
+      const sessionPath = path.join(calibrationRoot, entry.name, 'session.json');
+      if (!entry.isDirectory() || !fs.existsSync(sessionPath)) continue;
+      try {
+        const session = readJsonFile(sessionPath);
+        for (const pose of Array.isArray(session.poses) ? session.poses : []) {
+          if (pose.frameSessionId) calibrationFrameSessions.add(String(pose.frameSessionId));
+          if (pose.frameDirectory) calibrationFrameSessions.add(path.basename(pose.frameDirectory));
+        }
+      } catch {}
+    }
+  }
+  const sessions = fs.readdirSync(framesRoot, { withFileTypes: true }).filter(entry =>
+    entry.isDirectory()
+    && !calibrationFrameSessions.has(entry.name)
+    && !/^(charuco|apriltag)-.+-(pose|sample)-\d+/i.test(entry.name)
+  ).flatMap(entry => {
+    const sessionDir = path.resolve(framesRoot, entry.name);
+    const manifestPath = path.join(sessionDir, 'frame-manifest.json');
+    if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return [];
+    try {
+      const manifest = readJsonFile(manifestPath);
+      const frames = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).flatMap((frame, index) => {
+        const frameDir = path.resolve(sessionDir, frame.folder || '');
+        if (!frame.folder || !isWithin(sessionDir, frameDir) || !fs.existsSync(frameDir)) return [];
+        return [{
+          index: frame.index ?? index,
+          folder: frame.folder,
+          groupedLeaderNs: frame.groupedLeaderNs ?? null,
+          cameraCount: Array.isArray(frame.files) ? frame.files.filter(file => !file.dropped && !file.transferFailed).length : 0
+        }];
+      });
+      if (!frames.length) return [];
+      const stat = fs.statSync(manifestPath);
+      return [{
+        session: entry.name,
+        createdAt: manifest.createdAt || stat.mtime.toISOString(),
+        modifiedAt: stat.mtime.toISOString(),
+        frameCount: frames.length,
+        frames
+      }];
+    } catch {
+      return [];
+    }
+  }).sort((left, right) => new Date(right.modifiedAt) - new Date(left.modifiedAt));
+  const pointer = path.join(outputRoot, 'latest-frames.txt');
+  let defaultSession = sessions[0]?.session || null;
+  if (fs.existsSync(pointer)) {
+    const pointed = path.basename(path.resolve(fs.readFileSync(pointer, 'utf8').trim()));
+    if (sessions.some(session => session.session === pointed)) defaultSession = pointed;
+  }
+  return { defaultSession, sessions };
+}
+
+function resolveSplatInput(sessionName, frameFolder) {
+  const available = splatInputSessions();
+  const session = available.sessions.find(item => item.session === sessionName);
+  if (!session) throw new Error('Select a transferred capture session for Splat Gen');
+  if (frameFolder && !session.frames.some(frame => frame.folder === frameFolder)) {
+    throw new Error('Select a frame that belongs to the chosen capture session');
+  }
+  const framesRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'frames');
+  const sessionPath = path.resolve(framesRoot, session.session);
+  if (!isWithin(framesRoot, sessionPath)) throw new Error('Invalid Splat Gen input session');
+  return { session, sessionPath, frameFolder: frameFolder || null };
+}
+
+function runWorkflow(mode, value = {}) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const overrides = {};
+  if ((mode === 'compute' || mode === 'full') && value.useCalibratedCameras) {
+    const calibration = splatCalibrationSummary(value.calibrationSessionId);
+    overrides.calibrationSummary = calibration.summaryPath;
+  }
+  if (mode === 'compute') {
+    const input = resolveSplatInput(value.frameSession, value.frameFolder);
+    overrides.frameSession = input.sessionPath;
+    overrides.frameFolder = input.frameFolder;
+  }
+  if (mode === 'capture-transfer') overrides.frameCount = 1;
   job = createJob(mode);
-  captureService.run(mode).then(() => {
+  if (mode === 'capture-transfer') {
+    job.captureDurationSec = 1 / Number(config?.frameRate || 30);
+    job.sequenceExpected = selectedPhones(config).length;
+  }
+  job.calibration = overrides.calibrationSummary
+    ? { mode: 'calibrated', sessionId: value.calibrationSessionId, summaryPath: overrides.calibrationSummary }
+    : { mode: 'estimated' };
+  captureService.run(mode, overrides).then(() => {
     if (job.state !== 'running') return;
     setJobStage('complete', job.phase === 'Initializing workflow' ? 'Complete' : job.phase, 100);
     Object.assign(job, { state: 'complete', phase: job.phase.includes('complete') || job.phase.includes('Complete') ? job.phase : 'Complete', progress: 100, completedAt: new Date().toISOString(), exitCode: 0 });
@@ -304,17 +423,102 @@ function charucoState() {
   return {
     configured: { ...config.charuco },
     session: loadLatestCharucoSession(ROOT, config.outputRoot),
-    phones: selectedPhones(config).map(({ id, name, ip, serial }) => ({ id, name, ip, serial }))
+    phones: selectedPhones(config).map(({ id, name, ip, serial }) => ({ id, name, ip, serial })),
+    autoCapture: {
+      active: charucoAutoCapture.active,
+      intervalMs: charucoAutoCapture.intervalMs,
+      sessionId: charucoAutoCapture.sessionId,
+      status: charucoAutoCapture.status,
+      nextCaptureAt: charucoAutoCapture.nextCaptureAt,
+      lastCapturedAt: charucoAutoCapture.lastCapturedAt,
+      captureCount: charucoAutoCapture.captureCount,
+      failure: charucoAutoCapture.failure
+    }
   };
+}
+
+function validateCharucoAutoInterval(value) {
+  const intervalMs = Number(value ?? config.charucoAutoIntervalMs ?? 2000);
+  if (!Number.isFinite(intervalMs) || intervalMs < 500 || intervalMs > 60000) {
+    throw new Error('Automatic ChArUco interval must be between 0.5 and 60 seconds');
+  }
+  return Math.round(intervalMs);
+}
+
+function clearCharucoAutoTimer() {
+  if (charucoAutoCapture.timer) clearTimeout(charucoAutoCapture.timer);
+  charucoAutoCapture.timer = null;
+  charucoAutoCapture.nextCaptureAt = null;
+}
+
+function stopCharucoAutoCapture(status = 'paused') {
+  clearCharucoAutoTimer();
+  charucoAutoCapture.active = false;
+  charucoAutoCapture.status = status;
+  return charucoState();
+}
+
+function scheduleCharucoAutoCapture(delayMs = charucoAutoCapture.intervalMs) {
+  clearCharucoAutoTimer();
+  if (!charucoAutoCapture.active) return;
+  const session = loadLatestCharucoSession(ROOT, config.outputRoot);
+  if (!session || session.id !== charucoAutoCapture.sessionId || session.status !== 'collecting') {
+    stopCharucoAutoCapture('stopped');
+    return;
+  }
+  charucoAutoCapture.status = 'waiting';
+  charucoAutoCapture.nextCaptureAt = new Date(Date.now() + delayMs).toISOString();
+  charucoAutoCapture.timer = setTimeout(() => {
+    charucoAutoCapture.timer = null;
+    charucoAutoCapture.nextCaptureAt = null;
+    if (!charucoAutoCapture.active) return;
+    try {
+      captureCharucoPose(true);
+    } catch (error) {
+      charucoAutoCapture.active = false;
+      charucoAutoCapture.status = 'failed';
+      charucoAutoCapture.failure = error.message;
+      addLog(`Automatic ChArUco capture stopped: ${error.message}`);
+    }
+  }, delayMs);
+}
+
+function startCharucoAutoCapture(value = {}) {
+  const session = loadLatestCharucoSession(ROOT, config.outputRoot);
+  if (!session || session.status !== 'collecting') throw new Error('Start an active ChArUco session first');
+  const intervalMs = validateCharucoAutoInterval(value.intervalMs);
+  charucoAutoCapture.active = true;
+  charucoAutoCapture.intervalMs = intervalMs;
+  charucoAutoCapture.sessionId = session.id;
+  charucoAutoCapture.failure = null;
+  if (job.state === 'running' || captureService.running) {
+    if (job.mode !== 'calibration') throw new Error('A workflow is already running');
+    charucoAutoCapture.status = 'capturing';
+  } else {
+    scheduleCharucoAutoCapture(intervalMs);
+  }
+  return charucoState();
 }
 
 function startCharucoCaptureSession(value = {}) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const phones = selectedPhones(config);
   if (phones.length < 2) throw new Error('Select at least two phones for ChArUco capture');
+  const autoIntervalMs = validateCharucoAutoInterval(value.autoCaptureIntervalMs);
   const charuco = validateCharucoConfig({ ...config.charuco, ...value, framesPerPose: 1 });
-  saveConfig({ charuco });
+  saveConfig({ charuco, charucoAutoIntervalMs: autoIntervalMs });
   const session = createCharucoSession(ROOT, config.outputRoot, charuco, phones);
+  clearCharucoAutoTimer();
+  Object.assign(charucoAutoCapture, {
+    active: true,
+    intervalMs: autoIntervalMs,
+    sessionId: session.id,
+    status: 'arming',
+    nextCaptureAt: null,
+    lastCapturedAt: null,
+    captureCount: 0,
+    failure: null
+  });
   job = createJob('calibration-arm');
   Object.assign(job, { phase: 'Preparing calibration session', calibrationSessionId: session.id });
   addLog(`ChArUco session ${session.id} created; validating ${phones.length} cameras with previews active`);
@@ -322,8 +526,13 @@ function startCharucoCaptureSession(value = {}) {
     const armed = markCharucoSessionArmed(ROOT, config.outputRoot);
     setJobStage('complete', 'Calibration ready; previews remain active', 100);
     Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: armed });
+    if (charucoAutoCapture.active && charucoAutoCapture.sessionId === armed.id) {
+      scheduleCharucoAutoCapture(charucoAutoCapture.intervalMs);
+    }
   }).catch(error => {
     markCharucoSessionArmFailed(ROOT, config.outputRoot, error.message);
+    stopCharucoAutoCapture('failed');
+    charucoAutoCapture.failure = error.message;
     job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
     addLog(error.message);
     Object.assign(job, { state: 'failed', phase: 'Calibration array arming failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
@@ -331,7 +540,7 @@ function startCharucoCaptureSession(value = {}) {
   return charucoState();
 }
 
-function captureCharucoPose() {
+function captureCharucoPose(automatic = false) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const session = loadLatestCharucoSession(ROOT, config.outputRoot);
   if (!session || session.status !== 'collecting') throw new Error('Start an active ChArUco session first');
@@ -359,6 +568,7 @@ function captureCharucoPose() {
     restorePreviewAfterCapture: true,
     sessionPrefix: `${session.id}-pose-${String(poseIndex).padStart(3, '0')}`
   };
+  if (automatic) charucoAutoCapture.status = 'capturing';
   captureService.run('calibration', overrides).then(result => {
     const updated = recordCharucoPose(ROOT, config.outputRoot, {
       status: 'saved_on_phones',
@@ -372,15 +582,26 @@ function captureCharucoPose() {
     });
     setJobStage('complete', `ChArUco pose ${poseIndex} captured`, 100);
     Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: updated });
+    if (automatic) {
+      charucoAutoCapture.captureCount += 1;
+      charucoAutoCapture.lastCapturedAt = new Date().toISOString();
+      if (charucoAutoCapture.active) scheduleCharucoAutoCapture(charucoAutoCapture.intervalMs);
+      else charucoAutoCapture.status = 'paused';
+    }
   }).catch(error => {
     job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
     addLog(error.message);
     Object.assign(job, { state: 'failed', phase: 'ChArUco pose capture failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+    if (automatic) {
+      stopCharucoAutoCapture('failed');
+      charucoAutoCapture.failure = error.message;
+    }
   });
   return job;
 }
 
 function finishCharucoCaptureSession() {
+  stopCharucoAutoCapture('stopped');
   if (job.state === 'running' || captureService.running) throw new Error('Wait for the active capture to finish');
   const session = loadLatestCharucoSession(ROOT, config.outputRoot);
   if (!session || session.status !== 'collecting') throw new Error('No active ChArUco capture session');
@@ -401,6 +622,7 @@ function finishCharucoCaptureSession() {
 }
 
 async function cancelCharucoCaptureSession() {
+  stopCharucoAutoCapture('cancelled');
   if (job.state === 'running' || captureService.running) throw new Error('Stop the active workflow before cancelling the session');
   const session = cancelCharucoSession(ROOT, config.outputRoot);
   addLog(`ChArUco session ${session.id} cancelled`);
@@ -484,44 +706,86 @@ async function runQuickRecalibration(value = {}) {
   const session = calibrationSessionById(value.sessionId);
   const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
   if (!fs.existsSync(summaryPath)) throw new Error('Run the full calibration for this session first');
-  const phone = session.cameras.find(item => item.id === value.cameraId);
-  if (!phone) throw new Error('Select a camera from the calibrated session');
-  const currentPhone = config.phones.find(item => item.id === phone.id) || phone;
-  if (!currentPhone.serial) throw new Error(`${phone.id} does not have an ADB serial`);
+  const target = session.cameras.find(item => item.id === value.cameraId);
+  if (!target) throw new Error('Select a camera from the calibrated session');
+  const fleet = session.cameras.map(camera => {
+    const current = config.phones.find(item => item.id === camera.id) || camera;
+    return { ...camera, ...current };
+  });
+  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
+  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
   calibrationJob = {
-    state: 'running', mode: 'recalibrate', phase: `Capturing AprilTags with ${phone.id}`,
-    sessionId: session.id, cameraId: phone.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
+    state: 'running', mode: 'recalibrate', phase: `Arming ${fleet.length}-camera AprilTag validation`,
+    sessionId: session.id, cameraId: target.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
   };
   const python = config.pythonExecutable || 'python';
   const cli = cameraScopeCli();
   const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 10 * 1024 * 1024 });
   try {
-    await run(python, [cli, '--host', currentPhone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw']);
+    await Promise.all(fleet.map(phone => run(python, [
+      cli, '--host', phone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw'
+    ])));
     await new Promise(resolve => setTimeout(resolve, 1000));
+    calibrationJob.phase = `Capturing synchronized AprilTags with ${fleet.length} cameras`;
     const captured = await run(python, [
-      cli, 'capture-sequence', '--hosts', currentPhone.ip, '--jobs', '1', '--frame-count', '1',
-      '--jpeg-quality', String(Number(config.jpegQuality) || 90), '--delay-ms', '500', '--completion-timeout', '60',
-      '--prefix', `quick-recalib-${phone.id}`
+      cli, 'capture-sequence', '--hosts', ...fleet.map(phone => phone.ip), '--jobs', String(fleet.length),
+      '--align-first', '--frame-count', '1', '--jpeg-quality', String(Number(config.jpegQuality) || 90),
+      '--delay-ms', '500', '--completion-timeout', '60', '--prefix', `quick-array-${target.id}`
     ]);
     const report = parseCliJson(captured.stdout);
-    const frame = report.results?.[0]?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
-    if (!frame) throw new Error(report.results?.[0]?.error || 'CameraScope did not save a recalibration frame');
     const capturesDir = path.join(session.directory, 'analysis', 'calibration', 'quick-recalibration', 'captures');
-    fs.mkdirSync(capturesDir, { recursive: true });
-    const imagePath = path.join(capturesDir, `${phone.id}-${Date.now()}.jpg`);
-    calibrationJob.phase = `Transferring ${phone.id} recalibration frame`;
-    await run(config.adbExecutable || 'adb', ['-s', currentPhone.serial, 'pull', frame.file, imagePath]);
-    calibrationJob.phase = `Solving ${phone.id} pose from mapped AprilTags`;
+    const captureId = `array-${Date.now()}`;
+    const captureDir = path.join(capturesDir, captureId);
+    fs.mkdirSync(captureDir, { recursive: true });
+    const reportByHost = new Map((report.results || []).map(result => [result.host, result]));
+    const capturedFrames = fleet.flatMap(phone => {
+      const phoneResult = reportByHost.get(phone.ip);
+      const frame = phoneResult?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
+      return frame ? [{ phone, frame }] : [];
+    });
+    if (!capturedFrames.some(item => item.phone.id === target.id)) {
+      throw new Error(`CameraScope did not save the target frame for ${target.id}`);
+    }
+    calibrationJob.phase = `Transferring ${capturedFrames.length} array validation frames`;
+    const images = await Promise.all(capturedFrames.map(async ({ phone, frame }) => {
+      const imagePath = path.join(captureDir, `${phone.id}.jpg`);
+      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', frame.file, imagePath]);
+      return {
+        cameraId: phone.id,
+        imagePath,
+        sourcePath: frame.file,
+        actualLeaderNs: frame.actualLeaderNs ?? null
+      };
+    }));
+    const imageSetPath = path.join(captureDir, 'image-set.json');
+    fs.writeFileSync(imageSetPath, JSON.stringify({
+      schemaVersion: 1,
+      createdAt: new Date().toISOString(),
+      sessionId: session.id,
+      targetCameraId: target.id,
+      captureReport: report.savedTo || null,
+      images
+    }, null, 2), 'utf8');
+    calibrationJob.phase = `Robustly solving ${target.id} against the stationary array`;
     const solved = await run(CALIBRATION_PYTHON, [
       CALIBRATION_SCRIPT, '--mode', 'recalibrate', '--calibration', summaryPath,
-      '--camera-id', phone.id, '--image', imagePath
+      '--camera-id', target.id, '--image-set', imageSetPath
     ], { timeout: 5 * 60 * 1000 });
-    calibrationJob = { ...calibrationJob, state: 'complete', phase: `${phone.id} pose recalibrated`, completedAt: new Date().toISOString(), result: parseCliJson(solved.stdout) };
+    calibrationJob = {
+      ...calibrationJob,
+      state: 'complete',
+      phase: `${target.id} pose recalibrated with ${images.length}-camera validation`,
+      completedAt: new Date().toISOString(),
+      result: parseCliJson(solved.stdout)
+    };
   } catch (error) {
     calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Quick recalibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
   } finally {
-    try { await run(python, [cli, '--host', currentPhone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw']); }
-    catch (error) { calibrationJob.previewWarning = error.message; }
+    const restored = await Promise.allSettled(fleet.map(phone => run(python, [
+      cli, '--host', phone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw'
+    ])));
+    const restoreFailures = restored.filter(item => item.status === 'rejected').length;
+    if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
   }
   return calibrationJob;
 }
@@ -744,14 +1008,17 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco' && req.method === 'GET') return json(res,200,charucoState());
     if (url.pathname === '/api/calibration/charuco/session' && req.method === 'POST') return json(res,201,startCharucoCaptureSession(await body(req)));
     if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
+    if (url.pathname === '/api/calibration/charuco/auto/start' && req.method === 'POST') return json(res,200,startCharucoAutoCapture(await body(req)));
+    if (url.pathname === '/api/calibration/charuco/auto/stop' && req.method === 'POST') return json(res,200,stopCharucoAutoCapture());
     if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,202,finishCharucoCaptureSession());
     if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
     if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
     if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
     if (url.pathname === '/api/calibration/recalibrate' && req.method === 'POST') return json(res,200,await runQuickRecalibration(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
-    if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full'); return json(res,202,job); }
-    if (url.pathname === '/api/stop' && req.method === 'POST') { captureService.cancel(); return json(res,200,{ok:true}); }
+    if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions());
+    if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full', b); return json(res,202,job); }
+    if (url.pathname === '/api/stop' && req.method === 'POST') { stopCharucoAutoCapture('stopped'); captureService.cancel(); return json(res,200,{ok:true}); }
     if (url.pathname === '/api/splats') return json(res,200,{frames:splatFrames(),progress:latestSplatProgress()});
     if (url.pathname === '/api/playback-sessions' && req.method === 'GET') return json(res,200,playbackSessions());
     if (url.pathname === '/api/playback-frames' && req.method === 'GET') return json(res,200,playbackFrames(url.searchParams.get('session')));
@@ -765,4 +1032,4 @@ const server = http.createServer(async (req,res) => {
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`SPLAT//CONTROL running at http://127.0.0.1:${PORT}`));
 startGateway().catch(e => console.error(`Preview gateway unavailable: ${e.message}`));
-process.on('exit', stopGateway);
+process.on('exit', () => { clearCharucoAutoTimer(); stopGateway(); });

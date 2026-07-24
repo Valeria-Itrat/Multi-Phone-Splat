@@ -482,7 +482,11 @@ select:focus-visible {
 .calibration-output-row { min-height: 52px; display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 14px; border-bottom: 1px solid #333b45; }
 .calibration-output-row strong { color: var(--rice-light); font: 10px Consolas, "SFMono-Regular", monospace; }
 .calibration-output-row code { overflow: hidden; color: var(--muted); font: 10px Consolas, "SFMono-Regular", monospace; text-overflow: ellipsis; white-space: nowrap; }
-.calibration-quality-row { min-height: 52px; display: grid; grid-template-columns: 72px 80px 82px minmax(120px, 1fr) 90px; align-items: center; gap: 12px; border-bottom: 1px solid #333b45; font: 10px Consolas, "SFMono-Regular", monospace; }
+.calibration-quality-header,
+.calibration-quality-row { min-width: 860px; display: grid; grid-template-columns: 72px 150px 100px 130px 170px 130px; align-items: center; gap: 12px; font: 10px Consolas, "SFMono-Regular", monospace; }
+.calibration-quality-header { position: sticky; z-index: 1; top: -10px; min-height: 38px; border-bottom: 1px solid #596673; background: #222930; color: var(--rice-light); }
+.calibration-quality-row { min-height: 52px; border-bottom: 1px solid #333b45; }
+.calibration-quality-header span { font-size: 9px; }
 .calibration-quality-row span,
 .calibration-quality-row code { color: var(--muted); font: inherit; }
 .calibration-quality-row b { overflow: hidden; color: var(--text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
@@ -631,6 +635,23 @@ select:focus-visible {
   gap: 10px;
   margin-bottom: 18px;
 }
+.splat-calibration-bar { min-height: 76px; display: grid; grid-template-columns: minmax(180px, .7fr) minmax(300px, 1.3fr) minmax(280px, 1fr); align-items: center; gap: 22px; margin-bottom: 14px; padding: 12px 18px; border: 1px solid var(--line); background: var(--panel); }
+.splat-calibration-bar > div { display: grid; gap: 5px; }
+.splat-calibration-bar > div span,
+.splat-calibration-bar label { color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
+.splat-calibration-bar > div strong { color: var(--green); font: 12px Consolas, "SFMono-Regular", monospace; }
+.splat-calibration-bar select { width: 100%; min-height: 36px; margin-top: 6px; padding: 0 10px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; }
+.splat-calibration-toggle { min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid #46515c; }
+.splat-calibration-toggle input { accent-color: var(--green); }
+.splat-calibration-toggle span { color: var(--text); }
+.splat-input-bar { min-height: 76px; display: grid; grid-template-columns: minmax(150px, .7fr) minmax(260px, 1.3fr) 140px minmax(220px, 1fr) 90px 220px; align-items: center; gap: 14px; margin-bottom: 14px; padding: 12px 18px; border: 1px solid var(--line); background: var(--panel); }
+.splat-input-bar > div { display: grid; gap: 5px; }
+.splat-input-bar > div span,
+.splat-input-bar label { color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
+.splat-input-bar > div strong { color: var(--rice-light); font: 12px Consolas, "SFMono-Regular", monospace; }
+.splat-input-bar select { width: 100%; min-height: 36px; margin-top: 6px; padding: 0 10px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; }
+.splat-input-bar button { min-height: 38px; padding: 0 12px; border: 1px solid #4a5663; background: #25303a; color: var(--text); font: 9px Consolas, "SFMono-Regular", monospace; }
+.splat-input-bar select:disabled { opacity: .4; }
 
 .stage {
   min-height: 92px;
@@ -735,6 +756,7 @@ select:focus-visible {
   .rice-brand img { width: 190px; }
   .product-title strong { font-size: 18px; }
   .camera-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .splat-input-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1100px) {
@@ -747,6 +769,7 @@ select:focus-visible {
   .operator-rail { position: static; width: 100%; }
   .camera-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .workbench-grid, .charuco-workbench, .calibration-solve-grid { grid-template-columns: 1fr; }
+  .splat-calibration-bar, .splat-input-bar { grid-template-columns: 1fr; }
   .charuco-actions { grid-template-columns: 1fr; }
   .charuco-actions .primary-action { grid-column: 1; }
   #toast { right: 24px; }

@@ -1,6 +1,104 @@
 import argparse
+import json
+import re
 import sys
+import tempfile
 from pathlib import Path
+
+
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+CAMERA_ID_PATTERN = re.compile(r"(?<![A-Za-z0-9])(cam-\d+)(?!\d)", re.IGNORECASE)
+
+
+def load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def camera_id_from_path(path: Path) -> str:
+    match = CAMERA_ID_PATTERN.search(path.stem)
+    if not match:
+        raise ValueError(f"Cannot identify camera from image name: {path.name}")
+    return match.group(1).lower()
+
+
+def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: Path):
+    import cv2
+    import numpy as np
+
+    summary = load_json(summary_path)
+    intrinsics_path = Path(summary["outputs"]["intrinsics"])
+    extrinsics_path = Path(summary["outputs"]["extrinsics"])
+    intrinsics = load_json(intrinsics_path)["cameras"]
+    extrinsics_document = load_json(extrinsics_path)
+    if extrinsics_document.get("poseConvention") != "cameraFromReferenceTag":
+        raise ValueError("Calibration extrinsics must use cameraFromReferenceTag")
+    if extrinsics_document.get("coordinateFrame") != "apriltag:0":
+        raise ValueError("Calibration must be rebased to the AprilTag 0 coordinate frame")
+    extrinsics = extrinsics_document["cameras"]
+
+    image_paths = sorted(
+        path for path in image_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    )
+    if len(image_paths) < 2:
+        raise ValueError(f"At least two calibrated camera images are required in {image_dir}")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    prepared_paths = []
+    camera_matrices = []
+    camera_extrinsics = []
+    camera_ids = []
+    for image_path in image_paths:
+        camera_id = camera_id_from_path(image_path)
+        if camera_id in camera_ids:
+            raise ValueError(f"More than one image was found for {camera_id} in {image_dir}")
+        intrinsic = intrinsics.get(camera_id)
+        extrinsic = extrinsics.get(camera_id)
+        if not intrinsic or not intrinsic.get("solved"):
+            raise ValueError(f"No solved intrinsics are available for {camera_id}")
+        if not extrinsic or not extrinsic.get("solved"):
+            raise ValueError(f"No solved extrinsics are available for {camera_id}")
+
+        image = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError(f"Could not read image: {image_path}")
+        height, width = image.shape[:2]
+        calibration_width, calibration_height = intrinsic["imageSize"]
+        aspect_delta = abs(
+            (width / height) / (calibration_width / calibration_height) - 1.0
+        )
+        if aspect_delta > 0.01:
+            raise ValueError(
+                f"{camera_id} image aspect ratio {width}x{height} does not match "
+                f"its calibration {calibration_width}x{calibration_height}"
+            )
+        camera_matrix = np.asarray(intrinsic["cameraMatrix"], dtype=np.float64)
+        camera_matrix[0, :] *= width / calibration_width
+        camera_matrix[1, :] *= height / calibration_height
+        distortion = np.asarray(intrinsic["distortionCoefficients"], dtype=np.float64)
+        undistorted = cv2.undistort(image, camera_matrix, distortion, None, camera_matrix)
+        prepared_path = output_dir / f"{camera_id}.jpg"
+        if not cv2.imwrite(str(prepared_path), undistorted, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+            raise ValueError(f"Could not write undistorted image: {prepared_path}")
+
+        prepared_paths.append(str(prepared_path))
+        camera_matrices.append(camera_matrix)
+        camera_extrinsics.append(np.asarray(extrinsic["matrix4x4"], dtype=np.float64))
+        camera_ids.append(camera_id)
+
+    metadata = {
+        "schemaVersion": 1,
+        "calibrationSummary": str(summary_path.resolve()),
+        "coordinateFrame": "apriltag:0",
+        "poseConvention": "worldToCamera",
+        "cameraIds": camera_ids,
+        "sourceImages": [str(path.resolve()) for path in image_paths],
+        "undistortedImages": prepared_paths,
+    }
+    (output_dir / "calibrated-inputs.json").write_text(
+        json.dumps(metadata, indent=2), encoding="utf-8"
+    )
+    return prepared_paths, np.stack(camera_extrinsics), np.stack(camera_matrices), metadata
 
 
 def main() -> int:
@@ -16,6 +114,15 @@ def main() -> int:
     parser.add_argument("--gs-video-quality", default="high")
     parser.add_argument("--ref-view-strategy", default="saddle_balanced")
     parser.add_argument("--device", default="cuda")
+    parser.add_argument(
+        "--calibration-summary",
+        help="Calibration summary whose intrinsics and tag0-relative extrinsics condition DA3",
+    )
+    parser.add_argument(
+        "--validate-calibration-only",
+        action="store_true",
+        help="Prepare and validate calibrated DA3 inputs without loading the model",
+    )
     args = parser.parse_args()
 
     da3_root = Path(args.da3_root)
@@ -36,30 +143,76 @@ def main() -> int:
 
     input_processor.parallel_execution = sequential_parallel_execution
 
-    from depth_anything_3.cli import images
+    if args.calibration_summary:
+        with tempfile.TemporaryDirectory(prefix="da3-calibrated-") as temporary_dir:
+            image_paths, extrinsics, intrinsics, metadata = prepare_calibrated_inputs(
+                Path(args.image_dir).resolve(),
+                Path(args.calibration_summary).resolve(),
+                Path(temporary_dir),
+            )
+            print(
+                f"Calibrated DA3 input: {len(image_paths)} cameras in "
+                f"{metadata['coordinateFrame']} ({', '.join(metadata['cameraIds'])})"
+            )
+            if args.validate_calibration_only:
+                return 0
+            from depth_anything_3.services.inference_service import run_inference
 
-    images(
-        images_dir=args.image_dir,
-        image_extensions="png,jpg,jpeg,webp",
-        model_dir=args.model_dir,
-        export_dir=args.output_dir,
-        export_format="glb-gs_ply-gs_video",
-        device=args.device,
-        use_backend=False,
-        backend_url="http://localhost:8008",
-        process_res=args.process_res,
-        process_res_method=args.process_res_method,
-        export_feat="",
-        auto_cleanup=True,
-        use_ray_pose=False,
-        ref_view_strategy=args.ref_view_strategy,
-        conf_thresh_percentile=40.0,
-        num_max_points=1_000_000,
-        show_cameras=True,
-        feat_vis_fps=15,
-        infer_gs=True,
-        gs_video_quality=args.gs_video_quality,
-    )
+            run_inference(
+                image_paths=image_paths,
+                extrinsics=extrinsics,
+                intrinsics=intrinsics,
+                align_to_input_ext_scale=True,
+                export_dir=args.output_dir,
+                model_dir=args.model_dir,
+                export_format="glb-gs_ply-gs_video",
+                device=args.device,
+                process_res=args.process_res,
+                process_res_method=args.process_res_method,
+                use_ray_pose=False,
+                ref_view_strategy=args.ref_view_strategy,
+                conf_thresh_percentile=40.0,
+                num_max_points=1_000_000,
+                show_cameras=True,
+                feat_vis_fps=15,
+                infer_gs=True,
+                gs_video_quality=args.gs_video_quality,
+            )
+            persistent_metadata = {
+                key: value for key, value in metadata.items()
+                if key != "undistortedImages"
+            }
+            Path(args.output_dir).mkdir(parents=True, exist_ok=True)
+            (Path(args.output_dir) / "calibrated-inputs.json").write_text(
+                json.dumps(persistent_metadata, indent=2), encoding="utf-8"
+            )
+    else:
+        if args.validate_calibration_only:
+            parser.error("--validate-calibration-only requires --calibration-summary")
+        from depth_anything_3.cli import images
+
+        images(
+            images_dir=args.image_dir,
+            image_extensions="png,jpg,jpeg,webp",
+            model_dir=args.model_dir,
+            export_dir=args.output_dir,
+            export_format="glb-gs_ply-gs_video",
+            device=args.device,
+            use_backend=False,
+            backend_url="http://localhost:8008",
+            process_res=args.process_res,
+            process_res_method=args.process_res_method,
+            export_feat="",
+            auto_cleanup=True,
+            use_ray_pose=False,
+            ref_view_strategy=args.ref_view_strategy,
+            conf_thresh_percentile=40.0,
+            num_max_points=1_000_000,
+            show_cameras=True,
+            feat_vis_fps=15,
+            infer_gs=True,
+            gs_video_quality=args.gs_video_quality,
+        )
     return 0
 
 

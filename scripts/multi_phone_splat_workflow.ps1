@@ -72,6 +72,12 @@ param(
 
     [switch]$UseSequentialDa3,
 
+    [string]$CalibrationSummary = "",
+
+    [string]$FrameSession = "",
+
+    [string]$FrameFolder = "",
+
     [switch]$SkipCameraConfig,
 
     [switch]$SkipCapture,
@@ -553,7 +559,17 @@ if (-not $SkipUpload) {
     }
 }
 
-if ($null -eq $groupedFramesDir -and (Test-Path -LiteralPath $latestFramesPointer)) {
+if (-not [string]::IsNullOrWhiteSpace($FrameSession)) {
+    $selectedSession = (Resolve-Path -LiteralPath $FrameSession).Path
+    $resolvedFramesRoot = (Resolve-Path -LiteralPath $framesRoot).Path.TrimEnd("\")
+    $framesPrefix = "$resolvedFramesRoot\"
+    if (-not $selectedSession.StartsWith($framesPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Selected frame session is outside the configured frames root: $selectedSession"
+    }
+    $groupedFramesDir = $selectedSession
+    Write-Host "Selected grouped frame session: $groupedFramesDir"
+}
+elseif ($null -eq $groupedFramesDir -and (Test-Path -LiteralPath $latestFramesPointer)) {
     $candidateFramesDir = (Get-Content -LiteralPath $latestFramesPointer -Raw).Trim()
     if (Test-Path -LiteralPath $candidateFramesDir) { $groupedFramesDir = $candidateFramesDir }
 }
@@ -568,16 +584,26 @@ if ($null -ne $groupedFramesDir) {
 
 if (-not $SkipImagePrep) {
     if ($null -eq $groupedFramesDir) { throw "No grouped capture session is available. Transfer files before computing splats." }
-    $groupedJpegs = @(Get-ChildItem -LiteralPath $groupedFramesDir -Recurse -File | Where-Object { $_.Extension -in @(".jpg", ".jpeg") })
+    $frameSourceDir = $groupedFramesDir
+    if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) {
+        $frameSourceDir = Join-Path $groupedFramesDir $FrameFolder
+        if (-not (Test-Path -LiteralPath $frameSourceDir -PathType Container)) {
+            throw "Selected frame folder is unavailable: $FrameFolder"
+        }
+    }
+    $groupedJpegs = @(Get-ChildItem -LiteralPath $frameSourceDir -Recurse -File | Where-Object { $_.Extension -in @(".jpg", ".jpeg") })
     if ($groupedJpegs.Count -gt 0) {
-        Prepare-JpegDirectory -SourceDir $groupedFramesDir -ImageDir $activeImageDir
+        Prepare-JpegDirectory -SourceDir $frameSourceDir -ImageDir $activeImageDir
     } else {
-        Convert-DngDirectory -SourceDir $groupedFramesDir -ImageDir $activeImageDir
+        Convert-DngDirectory -SourceDir $frameSourceDir -ImageDir $activeImageDir
     }
 }
 
 if (-not $SkipDa3) {
     $frameImageDirs = @(Get-ChildItem -LiteralPath $activeImageDir -Directory -Filter "frame-*" | Sort-Object Name)
+    if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) {
+        $frameImageDirs = @($frameImageDirs | Where-Object { $_.Name -eq $FrameFolder })
+    }
     if ($frameImageDirs.Count -eq 0) { throw "No prepared frame folders found under $activeImageDir" }
     foreach ($frameImageDir in $frameImageDirs) {
         $frameSplatDir = Join-Path $activeSplatDir $frameImageDir.Name
@@ -600,11 +626,19 @@ if (-not $SkipDa3) {
                 "--gs-video-quality", $Da3VideoQuality,
                 "--ref-view-strategy", $Da3RefViewStrategy
             )
+            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+                $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
+                $da3Args += @("--calibration-summary", $calibrationPath)
+                Write-Host "DA3 calibrated cameras: $calibrationPath"
+            }
 
             Write-Host ""
             Write-Host "DA3 sequential> $da3Python $($da3Args -join ' ')"
             & $da3Python @da3Args
         } else {
+            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+                throw "Calibrated DA3 input currently requires -UseSequentialDa3"
+            }
             # PowerShell script parameters must be splatted by name. An array
             # splat is positional and causes strings such as "-ProcessRes" to
             # be bound as values instead of being recognized as parameter names.

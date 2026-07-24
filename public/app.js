@@ -4,6 +4,7 @@ let playing = false;
 let reviewData = { frames: [] };
 let reviewIndex = 0;
 let splatProgress = { session: null, completed: 0, total: 0, percent: 0 };
+let splatInputData = { defaultSession: null, sessions: [] };
 let viewer = null;
 let playbackSessions = [];
 let playbackData = { session: null, frames: [] };
@@ -28,7 +29,7 @@ const MIDI_ACTIONS = [
   ['tab_splatGen', '03.1 Splat Gen'],
   ['tab_splatReview', '03.2 Splat Review'],
   ['charuco_new', 'New ChArUco session'],
-  ['charuco_capture', 'Capture ChArUco pose'],
+  ['charuco_capture', 'Start / stop automatic ChArUco capture'],
   ['charuco_finish', 'Finish + transfer session'],
   ['charuco_cancel', 'Cancel ChArUco session'],
   ['workflow_stop', 'Stop active workflow']
@@ -273,7 +274,8 @@ function readCharucoControls() {
     markerLengthM: Number($('#charucoMarkerLength').value),
     dictionaryName: $('#charucoDictionaryName').value,
     referenceCameraId: $('#charucoReferenceCamera').value,
-    framesPerPose: 1
+    framesPerPose: 1,
+    autoCaptureIntervalMs: Math.round(Number($('#charucoAutoIntervalSec').value) * 1000)
   };
 }
 
@@ -294,7 +296,7 @@ function renderCharucoState() {
     charucoSquaresY: configured.squaresY ?? 11,
     charucoSquareLength: configured.squareLengthM ?? 0.067,
     charucoMarkerLength: configured.markerLengthM ?? 0.050,
-    charucoFramesPerPose: 1
+    charucoAutoIntervalSec: Number(charucoData.autoCapture?.intervalMs || 2000) / 1000
   };
   for (const [id, value] of Object.entries(fields)) if (document.activeElement !== $(`#${id}`)) $(`#${id}`).value = value;
   $('#charucoDictionaryName').value = configured.dictionaryName || 'DICT_4X4_50';
@@ -307,6 +309,7 @@ function renderCharucoState() {
   const collecting = session?.status === 'collecting';
   const activeSession = ['arming', 'arm_failed', 'collecting'].includes(session?.status);
   const running = job?.state === 'running';
+  const autoActive = Boolean(charucoData.autoCapture?.active);
   const poses = session?.poses || [];
   const imageCount = poses.reduce((sum, pose) => sum + Number(pose.imageCount || 0), 0);
   $('#charucoSessionStatus').textContent = session ? String(session.status).toUpperCase() : 'NO SESSION';
@@ -317,8 +320,10 @@ function renderCharucoState() {
   $('#charucoImageCount').textContent = imageCount.toLocaleString();
   $('#charucoNextPose').textContent = String(poses.length + 1).padStart(3, '0');
   $('#startCharucoSessionBtn').disabled = activeSession || running;
-  $('#captureCharucoPoseBtn').disabled = !collecting || running;
-  $('#finishCharucoSessionBtn').disabled = !collecting || running || !poses.length;
+  $('#captureCharucoPoseBtn').disabled = autoActive ? false : (!collecting || running);
+  $('#captureCharucoPoseBtn').textContent = autoActive ? 'STOP AUTO CAPTURE' : 'RESUME AUTO CAPTURE';
+  $('#captureCharucoPoseBtn').classList.toggle('danger-action', autoActive);
+  $('#finishCharucoSessionBtn').disabled = !collecting || autoActive || running || !poses.length;
   $('#cancelCharucoSessionBtn').disabled = !activeSession || running;
   $$('.charuco-fields input,.charuco-fields select').forEach(control => { control.disabled = activeSession || running; });
   $('#charucoPoseList').innerHTML = poses.length ? [...poses].reverse().slice(0, 12).map(pose => `
@@ -350,10 +355,13 @@ async function startCharucoSession() {
 
 async function captureCharucoPose() {
   try {
-    job = await api('/api/calibration/charuco/capture', { method: 'POST', body: '{}' });
-    renderJob();
+    const active = Boolean(charucoData.autoCapture?.active);
+    charucoData = await api(active ? '/api/calibration/charuco/auto/stop' : '/api/calibration/charuco/auto/start', {
+      method: 'POST',
+      body: JSON.stringify({ intervalMs: Math.round(Number($('#charucoAutoIntervalSec').value) * 1000) })
+    });
     renderCharucoState();
-    toast(`CAPTURING CHARUCO POSE ${String(job.calibrationPoseIndex).padStart(3, '0')}`);
+    toast(active ? 'AUTOMATIC CHARUCO CAPTURE PAUSED' : 'AUTOMATIC CHARUCO CAPTURE RESUMED');
   } catch (error) { toast(error.message); }
 }
 
@@ -379,6 +387,56 @@ function selectedCalibrationSession(selectId = 'calibrationSessionSelect') {
   return calibrationData.sessions.find(session => session.id === $(`#${selectId}`).value) || null;
 }
 
+function renderSplatCalibrationProfiles() {
+  const select = $('#splatCalibrationSession');
+  const enabled = $('#useCalibratedCameras').checked;
+  const current = select.value;
+  const profiles = (calibrationData.sessions || []).filter(session => session.summary?.referenceTagMapped);
+  select.innerHTML = profiles.length
+    ? profiles.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${esc(String(session.summary.status).toUpperCase())}</option>`).join('')
+    : '<option value="">NO TAG0 CALIBRATION PROFILE</option>';
+  if (profiles.some(session => session.id === current)) select.value = current;
+  const selected = profiles.find(session => session.id === select.value);
+  select.disabled = !enabled || !profiles.length;
+  $('#splatCalibrationStatus').textContent = enabled && selected
+    ? `TAG0 CALIBRATED / ${String(selected.summary.status).toUpperCase()}`
+    : 'DA3 ESTIMATED';
+}
+
+function renderSplatInputs() {
+  const sessionSelect = $('#splatInputSession');
+  const currentSession = sessionSelect.value;
+  const sessions = splatInputData.sessions || [];
+  sessionSelect.innerHTML = sessions.length
+    ? sessions.map(session => `<option value="${esc(session.session)}">${esc(session.session)} / ${session.frameCount} ${session.frameCount === 1 ? 'FRAME' : 'FRAMES'}</option>`).join('')
+    : '<option value="">NO TRANSFERRED CAPTURE</option>';
+  if (sessions.some(session => session.session === currentSession)) sessionSelect.value = currentSession;
+  else if (sessions.some(session => session.session === splatInputData.defaultSession)) sessionSelect.value = splatInputData.defaultSession;
+
+  const selected = sessions.find(session => session.session === sessionSelect.value);
+  const frameSelect = $('#splatInputFrame');
+  const currentFrame = frameSelect.value;
+  frameSelect.innerHTML = selected?.frames?.length
+    ? selected.frames.map(frame => `<option value="${esc(frame.folder)}">FRAME ${String(Number(frame.index) + 1).padStart(3, '0')} / ${frame.cameraCount} CAMERAS / ${esc(frame.folder)}</option>`).join('')
+    : '<option value="">NO FRAMES</option>';
+  if (selected?.frames?.some(frame => frame.folder === currentFrame)) frameSelect.value = currentFrame;
+  const single = $('#splatFrameScope').value === 'single';
+  frameSelect.disabled = !single || !selected;
+  sessionSelect.disabled = !sessions.length;
+  $('#splatInputStatus').textContent = selected
+    ? single ? `SINGLE FRAME / ${selected.frames.length} AVAILABLE` : `FULL SESSION / ${selected.frames.length} FRAMES`
+    : 'NO INPUT SELECTED';
+}
+
+async function loadSplatInputs() {
+  try {
+    splatInputData = await api('/api/splat-inputs');
+    renderSplatInputs();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
 function renderCalibrationPipeline() {
   const sessions = calibrationData.sessions || [];
   const jobState = calibrationData.job || { state: 'idle' };
@@ -389,6 +447,7 @@ function renderCalibrationPipeline() {
     select.innerHTML = available.length ? available.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${session.transferredPoses} POSES</option>`).join('') : '<option value="">NO TRANSFERRED SESSION</option>';
     if (available.some(session => session.id === current)) select.value = current;
   }
+  renderSplatCalibrationProfiles();
   renderCalibrationResult();
   renderRecalibrationControls();
   const running = jobState.state === 'running';
@@ -406,19 +465,33 @@ function renderCalibrationResult() {
     ? calibrationData.job.result : session?.summary;
   $('#calibrationIntrinsicsCount').textContent = summary ? `${summary.intrinsicsSolved} / ${session.cameras.length}` : '-';
   $('#calibrationExtrinsicsCount').textContent = summary ? `${summary.extrinsicsSolved} / ${session.cameras.length}` : '-';
-  $('#calibrationTagCount').textContent = summary?.aprilTagsMapped ?? '-';
+  $('#calibrationTagCount').textContent = summary
+    ? Number.isFinite(summary.aprilTagsReady)
+      ? `${summary.aprilTagsReady} / ${summary.aprilTagsMapped} READY`
+      : `${summary.aprilTagsMapped} MAPPED`
+    : '-';
   $('#calibrationProfileStatus').textContent = summary ? String(summary.status).toUpperCase() : 'NOT SOLVED';
   const quality = summary?.cameraQuality || {};
   const rows = Object.entries(quality);
   $('#calibrationCameraSolved').textContent = `${summary?.extrinsicsSolved || 0} / ${session?.cameras?.length || 0}`;
-  $('#calibrationCameraQuality').innerHTML = rows.length ? rows.map(([cameraId, item]) => `
-    <div class="calibration-quality-row">
-      <strong>${esc(cameraId.toUpperCase())}</strong>
-      <span>${item.validViews} VIEWS</span>
-      <code>${Number.isFinite(item.rmsReprojectionErrorPx) ? `${item.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
-      <b class="${item.intrinsicsStatus === 'ready' ? 'sync-good' : item.intrinsicsStatus.includes('unstable') || item.intrinsicsStatus.includes('failed') ? 'sync-bad' : 'sync-warn'}">${esc(item.intrinsicsStatus.toUpperCase())}</b>
-      <b>${esc(item.extrinsicsStatus.toUpperCase())}</b>
-    </div>`).join('') : '<p class="empty-state">Run calibration to inspect camera coverage and reprojection error.</p>';
+  $('#calibrationCameraQuality').innerHTML = rows.length ? `
+    <div class="calibration-quality-header" aria-hidden="true">
+      <span>CAMERA</span>
+      <span>INTRINSIC VIEWS</span>
+      <span>INTRINSIC RMS</span>
+      <span>INTRINSICS STATUS</span>
+      <span>EXTRINSIC POSES</span>
+      <span>EXTRINSICS STATUS</span>
+    </div>
+    ${rows.map(([cameraId, item]) => `
+      <div class="calibration-quality-row">
+        <strong>${esc(cameraId.toUpperCase())}</strong>
+        <span>${item.validViews} USED${Number.isFinite(item.rejectedIntrinsicViews) ? ` / ${item.rejectedIntrinsicViews} REJECTED` : ''}</span>
+        <code>${Number.isFinite(item.rmsReprojectionErrorPx) ? `${item.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
+        <b class="${item.intrinsicsStatus === 'ready' ? 'sync-good' : item.intrinsicsStatus.includes('unstable') || item.intrinsicsStatus.includes('failed') ? 'sync-bad' : 'sync-warn'}">${esc(item.intrinsicsStatus.toUpperCase())}</b>
+        <span>${Number.isFinite(item.acceptedBoardPoses) ? `${item.acceptedBoardPoses} USED / ${item.rejectedBoardPoses} REJECTED` : 'RE-SOLVE FOR METRICS'}</span>
+        <b class="${item.extrinsicsStatus === 'ready' ? 'sync-good' : 'sync-warn'}">${esc(item.extrinsicsStatus.toUpperCase())}</b>
+      </div>`).join('')}` : '<p class="empty-state">Run calibration to inspect camera coverage and reprojection error.</p>';
   const outputs = summary?.outputs || {};
   $('#calibrationOutputs').innerHTML = Object.keys(outputs).length ? Object.entries(outputs).map(([name, file]) => `<div class="calibration-output-row"><strong>${esc(name.toUpperCase())}</strong><code title="${esc(file)}">${esc(file)}</code></div>`).join('') : `<p class="empty-state">${esc(calibrationData.job?.mode === 'solve' && calibrationData.job?.failure || 'Select a transferred session.')}</p>`;
 }
@@ -434,9 +507,20 @@ function renderRecalibrationControls() {
   const result = calibrationData.job?.mode === 'recalibrate' ? calibrationData.job.result : null;
   $('#recalibrationTagCount').textContent = result?.usedTagIds?.length ?? '-';
   $('#recalibrationResultState').textContent = calibrationData.job?.mode === 'recalibrate' ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
+  const arrayValidation = result?.arrayValidation;
+  const positionCm = Number.isFinite(result?.positionDeltaM) ? result.positionDeltaM * 100 : null;
+  const rotationDeg = Number.isFinite(result?.rotationDeltaDeg) ? result.rotationDeltaDeg : null;
+  const rejected = result?.rejectedTags || [];
   $('#recalibrationOutput').innerHTML = result ? `
-    <div class="recalibration-result"><strong>${esc(result.cameraId.toUpperCase())}</strong><b>${esc(result.status.toUpperCase())}</b><span>TAGS ${esc(result.usedTagIds.join(', '))}</span><code>${esc(result.outputPath)}</code></div>
-  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate' && calibrationData.job?.failure || 'Keep at least one mapped fixed tag visible to the selected camera.')}</p>`;
+    <div class="recalibration-result">
+      <strong>${esc(result.cameraId.toUpperCase())}</strong><b>${esc(result.status.toUpperCase())}</b>
+      <span>DELTA ${positionCm == null ? '-' : `${positionCm.toFixed(2)} CM`} / ${rotationDeg == null ? '-' : `${rotationDeg.toFixed(2)} DEG`}</span>
+      <span>RMS ${Number.isFinite(result.rmsReprojectionErrorPx) ? `${result.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'} / ${result.inlierCornerCount ?? '-'} OF ${result.totalCornerCount ?? '-'} CORNERS</span>
+      <span>TAGS USED ${esc(result.usedTagIds.join(', ') || '-')} / REJECTED ${esc(rejected.map(item => item.tagId).join(', ') || '-')}</span>
+      <span>ARRAY ${arrayValidation?.readyStationaryCameraCount ?? 0} / ${arrayValidation?.stationaryCameraCount ?? 0} STATIONARY CAMERAS READY</span>
+      <code>${esc(result.outputPath)}</code>
+    </div>
+  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate' && calibrationData.job?.failure || 'The array capture will validate mapped tags and recover the selected camera pose.')}</p>`;
 }
 
 async function loadCalibrationPipeline() {
@@ -793,11 +877,27 @@ async function run(mode, stayOnCapture = false) {
     readCaptureControls();
     if (!selectedPhoneCount() && mode !== 'compute') throw new Error('Select at least one phone');
     cfg = await api('/api/config', { method: 'PUT', body: JSON.stringify(cfg) });
-    job = await api('/api/run', { method: 'POST', body: JSON.stringify({ mode }) });
+    const useCalibratedCameras = (mode === 'compute' || mode === 'full') && $('#useCalibratedCameras').checked;
+    const selectedFrameSession = mode === 'compute' ? $('#splatInputSession').value : null;
+    if (mode === 'compute' && !selectedFrameSession) throw new Error('Select a transferred capture session');
+    const selectedFrame = mode === 'compute' && $('#splatFrameScope').value === 'single'
+      ? $('#splatInputFrame').value
+      : null;
+    job = await api('/api/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        mode,
+        useCalibratedCameras,
+        calibrationSessionId: useCalibratedCameras ? $('#splatCalibrationSession').value : null,
+        frameSession: selectedFrameSession,
+        frameFolder: selectedFrame
+      })
+    });
     renderJob();
     const messages = {
       apply: 'APPLYING CAMERA CONFIGURATION', sync: 'REFRESHING CLOCK SYNCHRONIZATION',
       capture: 'PHASE-ALIGNED CAPTURE STARTED', transfer: 'ADB TRANSFER STARTED',
+      'capture-transfer': 'CAPTURING AND TRANSFERRING ONE FRAME',
       compute: 'GAUSSIAN SPLAT COMPUTE STARTED', full: 'FULL WORKFLOW STARTED'
     };
     toast(messages[mode]);
@@ -1226,6 +1326,13 @@ async function boot() {
   $('#calibrationSessionSelect').onchange = renderCalibrationResult;
   $('#recalibrationSessionSelect').onchange = renderRecalibrationControls;
   $('#recalibrationCameraSelect').onchange = renderRecalibrationControls;
+  $('#splatCalibrationSession').onchange = renderSplatCalibrationProfiles;
+  $('#useCalibratedCameras').onchange = renderSplatCalibrationProfiles;
+  $('#splatInputSession').onchange = renderSplatInputs;
+  $('#splatFrameScope').onchange = renderSplatInputs;
+  $('#splatInputFrame').onchange = renderSplatInputs;
+  $('#refreshSplatInputs').onclick = loadSplatInputs;
+  $('#captureSingleSplatFrame').onclick = () => run('capture-transfer', true);
   $('#connectMidiBtn').onclick = connectMidi;
   $('#midiInput').onchange = event => bindMidiInput(event.target.value);
   $('#clearMidiMappingsBtn').onclick = () => {
@@ -1293,10 +1400,12 @@ async function boot() {
   await loadSyncReview();
   await loadCharucoState();
   await loadCalibrationPipeline();
+  await loadSplatInputs();
   await pollSplatProgress();
   setInterval(pollSplatProgress, 1500);
   setInterval(loadCharucoState, 2000);
   setInterval(loadCalibrationPipeline, 2000);
+  setInterval(loadSplatInputs, 2000);
   try {
     const gateway = await api('/api/gateway');
     if (gateway.running) {

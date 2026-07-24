@@ -86,12 +86,12 @@
                 <label>SQUARE LENGTH (M)<input id="charucoSquareLength" type="number" min="0.001" max="2" step="0.001" value="0.067"></label>
                 <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
                 <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
-                <label>REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
-                <label>FRAMES PER POSE<input id="charucoFramesPerPose" type="number" value="1" readonly></label>
+                <label>INITIAL REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
+                <label>AUTO CAPTURE INTERVAL (S)<input id="charucoAutoIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
               </div>
               <div class="charuco-actions">
-                <button id="startCharucoSessionBtn">NEW SESSION</button>
-                <button class="primary-action" id="captureCharucoPoseBtn" disabled>CAPTURE SYNCHRONIZED POSE</button>
+                <button id="startCharucoSessionBtn">NEW AUTO SESSION</button>
+                <button class="primary-action" id="captureCharucoPoseBtn" disabled>STOP AUTO CAPTURE</button>
                 <button id="finishCharucoSessionBtn" disabled>FINISH + TRANSFER SESSION</button>
                 <button class="danger-action" id="cancelCharucoSessionBtn" disabled>CANCEL SESSION</button>
               </div>
@@ -141,6 +141,7 @@
                 <label>TRANSFERRED SESSION<select id="calibrationSessionSelect"></select></label>
                 <label>APRILTAG FAMILY<select id="aprilTagFamily"><option>36H11</option><option>36H10</option><option>25H9</option><option>16H5</option></select></label>
                 <label>APRILTAG BLACK SQUARE SIZE (M)<input id="aprilTagSizeM" type="number" min="0.001" max="2" step="0.001" value="0.17"></label>
+                <label>FINAL WORLD ORIGIN<input id="calibrationWorldOrigin" value="APRILTAG 0" readonly></label>
               </div>
               <div class="calibration-run-actions"><button class="primary-action" id="runCalibrationBtn">GENERATE CALIBRATION PROFILE</button></div>
               <div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div>
@@ -161,16 +162,16 @@
           </div>
           <div class="calibration-solve-grid">
             <section class="tool-panel">
-              <div class="panel-heading"><div><span>CAMERA UPDATE</span><h2>Pose from fixed AprilTags</h2></div><b id="quickRecalibrationState">IDLE</b></div>
+              <div class="panel-heading"><div><span>ARRAY-ASSISTED UPDATE</span><h2>Robust pose from fixed AprilTags</h2></div><b id="quickRecalibrationState">IDLE</b></div>
               <div class="calibration-form">
                 <label>CALIBRATION PROFILE<select id="recalibrationSessionSelect"></select></label>
                 <label>CAMERA TO UPDATE<select id="recalibrationCameraSelect"></select></label>
               </div>
-              <div class="calibration-run-actions"><button class="primary-action" id="runRecalibrationBtn">CAPTURE + RECALIBRATE CAMERA</button></div>
+              <div class="calibration-run-actions"><button class="primary-action" id="runRecalibrationBtn">CAPTURE ARRAY + RECALIBRATE</button></div>
             </section>
             <section class="tool-panel">
               <div class="panel-heading"><div><span>LATEST UPDATE</span><h2>Recovered camera pose</h2></div></div>
-              <div class="calibration-output-list" id="recalibrationOutput"><p class="empty-state">Keep at least one mapped fixed tag visible to the selected camera.</p></div>
+              <div class="calibration-output-list" id="recalibrationOutput"><p class="empty-state">The array capture will validate mapped tags and recover the selected camera pose.</p></div>
             </section>
           </div>
         </div>
@@ -257,6 +258,19 @@
           <div><span class="kicker">RECONSTRUCTION WORKFLOW</span><h1>Splat generation</h1></div>
           <span class="view-context" id="jobState">IDLE</span>
         </div>
+        <section class="splat-calibration-bar">
+          <div><span>CAMERA GEOMETRY</span><strong id="splatCalibrationStatus">DA3 ESTIMATED</strong></div>
+          <label>CALIBRATION PROFILE<select id="splatCalibrationSession"></select></label>
+          <label class="splat-calibration-toggle"><input id="useCalibratedCameras" type="checkbox" checked><span>USE CALIBRATED INTRINSICS + EXTRINSICS</span></label>
+        </section>
+        <section class="splat-input-bar">
+          <div><span>CAPTURE DATA</span><strong id="splatInputStatus">NO INPUT SELECTED</strong></div>
+          <label>INPUT SESSION<select id="splatInputSession"></select></label>
+          <label>FRAME SCOPE<select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select></label>
+          <label>FRAME<select id="splatInputFrame" disabled></select></label>
+          <button id="refreshSplatInputs">REFRESH</button>
+          <button id="captureSingleSplatFrame">CAPTURE + TRANSFER 1 FRAME</button>
+        </section>
         <div class="pipeline" id="pipeline"></div>
         <section class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span>DEPTH ANYTHING 3 / 4DGS</span></div><pre id="logs">Ready for capture workflow.</pre></section>
       </section>
