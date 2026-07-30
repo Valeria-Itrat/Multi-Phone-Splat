@@ -74,6 +74,8 @@ param(
 
     [string]$CalibrationSummary = "",
 
+    [string]$PhotometricProfile = "",
+
     [string]$FrameSession = "",
 
     [string]$FrameFolder = "",
@@ -631,12 +633,17 @@ if (-not $SkipDa3) {
                 $da3Args += @("--calibration-summary", $calibrationPath)
                 Write-Host "DA3 calibrated cameras: $calibrationPath"
             }
+            if (-not [string]::IsNullOrWhiteSpace($PhotometricProfile)) {
+                $photometricPath = (Resolve-Path -LiteralPath $PhotometricProfile).Path
+                $da3Args += @("--photometric-profile", $photometricPath)
+                Write-Host "DA3 ColorChecker profile: $photometricPath"
+            }
 
             Write-Host ""
             Write-Host "DA3 sequential> $da3Python $($da3Args -join ' ')"
             & $da3Python @da3Args
         } else {
-            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary) -or -not [string]::IsNullOrWhiteSpace($PhotometricProfile)) {
                 throw "Calibrated DA3 input currently requires -UseSequentialDa3"
             }
             # PowerShell script parameters must be splatted by name. An array

@@ -11,7 +11,9 @@ const {
   createSession,
   loadLatestSession,
   markSessionArmed,
+  markSessionSolved,
   recordPose,
+  resumeSession,
   validateCharucoConfig
 } = require('../lib/charuco-calibration');
 
@@ -64,4 +66,34 @@ test('capture sessions preserve board geometry, stable camera IDs, and poses', t
   assert.equal(completed.status, 'captured');
   assert.equal(completed.poses[0].status, 'transferred');
   assert.equal(loadLatestSession(root, 'captures').poses[0].frameSessionId, 'pose-001');
+});
+
+test('completed sessions can add poses and transfer only the incremental capture', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-resume-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const created = createSession(root, 'captures', DEFAULT_CHARUCO, phones);
+  markSessionArmed(root, 'captures');
+  const oldManifest = path.join(root, 'old-frame-manifest.json');
+  fs.writeFileSync(oldManifest, '{}');
+  recordPose(root, 'captures', { status: 'saved_on_phones', imageCount: 2, frameSessionId: 'pose-001' });
+  completeSession(root, 'captures', [{ manifestPath: oldManifest, transferFailures: 0 }]);
+
+  const reopened = resumeSession(root, 'captures', created.id, phones);
+  assert.equal(reopened.status, 'arming');
+  assert.equal(reopened.needsResolve, true);
+  assert.equal(reopened.reopenHistory[0].previousPoseCount, 1);
+  markSessionArmed(root, 'captures');
+  recordPose(root, 'captures', { status: 'saved_on_phones', imageCount: 2, frameSessionId: 'pose-002' });
+  const newManifest = path.join(root, 'new-frame-manifest.json');
+  fs.writeFileSync(newManifest, '{}');
+  const completed = completeSession(root, 'captures', [{ manifestPath: newManifest, transferFailures: 0 }]);
+
+  assert.equal(completed.poses.length, 2);
+  assert.equal(completed.poses[0].manifestPath, oldManifest);
+  assert.equal(completed.poses[1].manifestPath, newManifest);
+  assert.equal(completed.needsResolve, true);
+  const solved = markSessionSolved(root, 'captures', created.id);
+  assert.equal(solved.needsResolve, false);
+  assert.equal(solved.solvedPoseCount, 2);
 });

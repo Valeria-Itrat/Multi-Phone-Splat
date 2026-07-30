@@ -1,114 +1,167 @@
 (function(){
-  const vertexSource=`
-    attribute vec3 aPosition;
-    attribute vec4 aColor;
-    uniform vec3 uCenter;
-    uniform float uScale;
-    uniform float uYaw;
-    uniform float uPitch;
-    uniform float uZoom;
-    uniform float uAspect;
-    varying vec4 vColor;
-    void main(){
-      vec3 p=(aPosition-uCenter)*uScale;
-      float cp=cos(uPitch),sp=sin(uPitch),cy=cos(uYaw),sy=sin(uYaw);
-      p=vec3(p.x,p.y*cp-p.z*sp,p.y*sp+p.z*cp);
-      p=vec3(p.x*cy+p.z*sy,p.y,-p.x*sy+p.z*cy);
-      p.z-=uZoom;
-      float near=0.1,far=100.0,f=1.9;
-      gl_Position=vec4(p.x*f/uAspect,p.y*f,((far+near)/(near-far))*p.z+(2.0*far*near)/(near-far),-p.z);
-      gl_PointSize=clamp(7.0/max(0.35,-p.z),1.25,4.5);
-      vColor=aColor;
-    }`;
-  const fragmentSource=`
-    precision mediump float;
-    varying vec4 vColor;
-    void main(){
-      vec2 d=gl_PointCoord-vec2(0.5);
-      float r=dot(d,d);
-      if(r>0.25)discard;
-      float edge=1.0-smoothstep(0.16,0.25,r);
-      gl_FragColor=vec4(vColor.rgb,max(0.35,edge)*vColor.a);
-    }`;
-
-  function compile(gl,type,source){
-    const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
-    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader)||'WebGL shader compilation failed');
-    return shader;
-  }
-  function program(gl){
-    const result=gl.createProgram();gl.attachShader(result,compile(gl,gl.VERTEX_SHADER,vertexSource));gl.attachShader(result,compile(gl,gl.FRAGMENT_SHADER,fragmentSource));gl.linkProgram(result);
-    if(!gl.getProgramParameter(result,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(result)||'WebGL program link failed');
-    return result;
-  }
-  function parseGlb(buffer){
-    const view=new DataView(buffer);
-    if(view.getUint32(0,true)!==0x46546c67)throw new Error('Invalid GLB scene');
-    let offset=12,json=null,binOffset=0;
-    while(offset<buffer.byteLength){
-      const length=view.getUint32(offset,true),type=view.getUint32(offset+4,true);offset+=8;
-      if(type===0x4e4f534a)json=JSON.parse(new TextDecoder().decode(new Uint8Array(buffer,offset,length)).replace(/\u0000+$/,''));
-      if(type===0x004e4942)binOffset=offset;
-      offset+=length;
-    }
-    if(!json||!binOffset)throw new Error('GLB geometry is incomplete');
-    const primitive=json.meshes?.[0]?.primitives?.find(p=>p.attributes?.POSITION!=null);
-    if(!primitive)throw new Error('GLB contains no point geometry');
-    const positionAccessor=json.accessors[primitive.attributes.POSITION],colorAccessor=json.accessors[primitive.attributes.COLOR_0];
-    const positionView=json.bufferViews[positionAccessor.bufferView],colorView=json.bufferViews[colorAccessor.bufferView];
-    const positionOffset=binOffset+(positionView.byteOffset||0)+(positionAccessor.byteOffset||0);
-    const colorOffset=binOffset+(colorView.byteOffset||0)+(colorAccessor.byteOffset||0);
-    if(positionAccessor.componentType!==5126||positionAccessor.type!=='VEC3')throw new Error('Unsupported GLB position format');
-    if(colorAccessor.componentType!==5121||colorAccessor.type!=='VEC4')throw new Error('Unsupported GLB color format');
-    return {
-      positions:new Float32Array(buffer,positionOffset,positionAccessor.count*3),
-      colors:new Uint8Array(buffer,colorOffset,colorAccessor.count*4),
-      count:positionAccessor.count,
-      min:positionAccessor.min,
-      max:positionAccessor.max
-    };
-  }
+  const UP_VECTORS={
+    '+X':[1,0,0],'-X':[-1,0,0],'+Y':[0,1,0],
+    '-Y':[0,-1,0],'+Z':[0,0,1],'-Z':[0,0,-1]
+  };
 
   class SplatViewer{
-    constructor(canvas){
-      this.canvas=canvas;this.gl=canvas.getContext('webgl',{antialias:false,alpha:false,preserveDrawingBuffer:true});
-      if(!this.gl)throw new Error('WebGL is unavailable');
-      this.program=program(this.gl);this.positionBuffer=this.gl.createBuffer();this.colorBuffer=this.gl.createBuffer();this.count=0;this.serial=0;this.cache=new Map();this.reset();this.bindControls();this.resize();
+    constructor(rootElement){
+      this.rootElement=rootElement;
+      this.count=0;
+      this.currentUrl=null;
+      this.loading=false;
+      this.loadingPromise=null;
+      this.requestSerial=0;
+      this.upAxis='-Y';
+      this.viewer=null;
+      this.THREE=null;
+      this.GaussianSplats3D=null;
+      this.initializePromise=null;
+      this.started=false;
     }
-    reset(){this.yaw=0;this.pitch=-0.08;this.zoom=3;this.draw()}
-    bindControls(){
-      let dragging=false,lastX=0,lastY=0;
-      this.canvas.addEventListener('pointerdown',e=>{dragging=true;lastX=e.clientX;lastY=e.clientY;this.canvas.setPointerCapture(e.pointerId)});
-      this.canvas.addEventListener('pointermove',e=>{if(!dragging)return;this.yaw+=(e.clientX-lastX)*0.008;this.pitch=Math.max(-1.45,Math.min(1.45,this.pitch+(e.clientY-lastY)*0.008));lastX=e.clientX;lastY=e.clientY;this.draw()});
-      this.canvas.addEventListener('pointerup',()=>{dragging=false});
-      this.canvas.addEventListener('wheel',e=>{e.preventDefault();this.zoom=Math.max(1.25,Math.min(8,this.zoom*Math.exp(e.deltaY*0.001)));this.draw()},{passive:false});
+
+    async initialize(){
+      if(this.viewer)return this.viewer;
+      if(!this.initializePromise){
+        this.initializePromise=Promise.all([
+          import('three'),
+          import('/vendor/gaussian-splats-3d.module.js')
+        ]).then(([THREE,GaussianSplats3D])=>{
+          this.THREE=THREE;
+          this.GaussianSplats3D=GaussianSplats3D;
+          this.viewer=new GaussianSplats3D.Viewer({
+            rootElement:this.rootElement,
+            cameraUp:UP_VECTORS[this.upAxis],
+            initialCameraPosition:[0,0,5],
+            initialCameraLookAt:[0,0,0],
+            sharedMemoryForWorkers:false,
+            gpuAcceleratedSort:false,
+            halfPrecisionCovariancesOnGPU:false,
+            sphericalHarmonicsDegree:0,
+            sceneRevealMode:GaussianSplats3D.SceneRevealMode.Instant,
+            renderMode:GaussianSplats3D.RenderMode.Always,
+            antialiased:false
+          });
+          return this.viewer;
+        }).catch(error=>{
+          this.initializePromise=null;
+          throw new Error(`Gaussian viewer initialization failed: ${error.message}`);
+        });
+      }
+      return this.initializePromise;
     }
-    resize(){
-      const d=Math.min(2,window.devicePixelRatio||1),w=Math.max(1,Math.round(this.canvas.clientWidth*d)),h=Math.max(1,Math.round(this.canvas.clientHeight*d));
-      if(this.canvas.width!==w||this.canvas.height!==h){this.canvas.width=w;this.canvas.height=h}this.draw();
-    }
-    async fetchScene(url){
-      if(this.cache.has(url))return this.cache.get(url);
-      const response=await fetch(url);if(!response.ok)throw new Error(`Splat scene request failed (${response.status})`);
-      const parsed=parseGlb(await response.arrayBuffer());this.cache.set(url,parsed);
-      while(this.cache.size>3)this.cache.delete(this.cache.keys().next().value);
-      return parsed;
-    }
-    prefetch(url){if(url&&!this.cache.has(url))this.fetchScene(url).catch(()=>{})}
+
     async load(url){
-      const serial=++this.serial,scene=await this.fetchScene(url);if(serial!==this.serial)return false;
-      const gl=this.gl;gl.bindBuffer(gl.ARRAY_BUFFER,this.positionBuffer);gl.bufferData(gl.ARRAY_BUFFER,scene.positions,gl.STATIC_DRAW);gl.bindBuffer(gl.ARRAY_BUFFER,this.colorBuffer);gl.bufferData(gl.ARRAY_BUFFER,scene.colors,gl.STATIC_DRAW);
-      this.count=scene.count;this.center=scene.min.map((v,i)=>(v+scene.max[i])/2);this.scale=2/Math.max(...scene.max.map((v,i)=>v-scene.min[i]));this.draw();return true;
+      if(url===this.currentUrl&&this.count)return true;
+      const request=++this.requestSerial;
+      if(this.loadingPromise){
+        try{await this.loadingPromise}catch{}
+        if(request!==this.requestSerial)return false;
+        if(url===this.currentUrl&&this.count)return true;
+      }
+      this.loading=true;
+      const operation=this.loadScene(url,request);
+      this.loadingPromise=operation;
+      try{return await operation}
+      finally{
+        if(this.loadingPromise===operation)this.loadingPromise=null;
+        this.loading=false;
+      }
     }
-    draw(){
-      const gl=this.gl;if(!gl)return;gl.viewport(0,0,this.canvas.width,this.canvas.height);gl.clearColor(0.018,0.055,0.09,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);if(!this.count)return;
-      gl.useProgram(this.program);gl.enable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
-      const position=gl.getAttribLocation(this.program,'aPosition'),color=gl.getAttribLocation(this.program,'aColor');
-      gl.bindBuffer(gl.ARRAY_BUFFER,this.positionBuffer);gl.enableVertexAttribArray(position);gl.vertexAttribPointer(position,3,gl.FLOAT,false,0,0);
-      gl.bindBuffer(gl.ARRAY_BUFFER,this.colorBuffer);gl.enableVertexAttribArray(color);gl.vertexAttribPointer(color,4,gl.UNSIGNED_BYTE,true,0,0);
-      gl.uniform3fv(gl.getUniformLocation(this.program,'uCenter'),this.center);gl.uniform1f(gl.getUniformLocation(this.program,'uScale'),this.scale);gl.uniform1f(gl.getUniformLocation(this.program,'uYaw'),this.yaw);gl.uniform1f(gl.getUniformLocation(this.program,'uPitch'),this.pitch);gl.uniform1f(gl.getUniformLocation(this.program,'uZoom'),this.zoom);gl.uniform1f(gl.getUniformLocation(this.program,'uAspect'),this.canvas.width/this.canvas.height);
-      gl.drawArrays(gl.POINTS,0,this.count);
+
+    async loadScene(url,request){
+      await this.initialize();
+      if(request!==this.requestSerial)return false;
+      if(this.viewer.getSceneCount()>0)await this.viewer.removeSplatScenes([0],false);
+      await this.viewer.addSplatScene(url,{
+        format:this.GaussianSplats3D.SceneFormat.Ply,
+        progressiveLoad:false,
+        showLoadingUI:false,
+        splatAlphaRemovalThreshold:5
+      });
+      if(request!==this.requestSerial)return false;
+      this.currentUrl=url;
+      this.count=this.viewer.splatMesh.getSplatCount();
+      this.frameScene();
+      if(!this.started){
+        this.viewer.start();
+        this.started=true;
+      }
+      this.reset();
+      return true;
+    }
+
+    setUpAxis(axis){
+      this.upAxis=UP_VECTORS[axis]?axis:'-Y';
+      if(!this.viewer)return;
+      const up=UP_VECTORS[this.upAxis];
+      this.viewer.cameraUp.fromArray(up);
+      this.viewer.camera.up.fromArray(up);
+      if(this.viewer.controls){
+        this.viewer.controls.object.up.fromArray(up);
+        this.viewer.controls.update();
+      }
+      this.reset();
+    }
+
+    reset(){
+      if(!this.viewer)return;
+      const center=this.frameCenter||new this.THREE.Vector3(0,0,0);
+      const distance=this.frameDistance||5;
+      const up=new this.THREE.Vector3(...UP_VECTORS[this.upAxis]);
+      const view=Math.abs(up.z)>0.9
+        ? new this.THREE.Vector3(0,1,0)
+        : new this.THREE.Vector3(0,0,1);
+      this.viewer.camera.position.copy(center).addScaledVector(view,distance);
+      this.viewer.camera.up.copy(up);
+      if(this.viewer.controls){
+        this.viewer.controls.target.copy(center);
+        this.viewer.controls.object.up.copy(up);
+        this.viewer.controls.update();
+      }else{
+        this.viewer.camera.lookAt(center);
+      }
+    }
+
+    frameScene(){
+      const mesh=this.viewer.splatMesh;
+      const count=mesh.getSplatCount();
+      if(!count)return;
+      const sampleCount=Math.min(20000,count);
+      const step=Math.max(1,Math.floor(count/sampleCount));
+      const coordinates=[[],[],[]];
+      const center=new this.THREE.Vector3();
+      for(let index=0;index<count;index+=step){
+        mesh.getSplatCenter(index,center,true);
+        coordinates[0].push(center.x);
+        coordinates[1].push(center.y);
+        coordinates[2].push(center.z);
+      }
+      for(const values of coordinates)values.sort((left,right)=>left-right);
+      const lowIndex=Math.floor(coordinates[0].length*0.01);
+      const highIndex=Math.max(lowIndex,Math.ceil(coordinates[0].length*0.99)-1);
+      const low=coordinates.map(values=>values[lowIndex]);
+      const high=coordinates.map(values=>values[highIndex]);
+      this.frameCenter=new this.THREE.Vector3(
+        (low[0]+high[0])/2,
+        (low[1]+high[1])/2,
+        (low[2]+high[2])/2
+      );
+      const extent=Math.max(high[0]-low[0],high[1]-low[1],high[2]-low[2],0.5);
+      this.frameDistance=extent*1.7;
+      this.viewer.camera.near=Math.max(0.001,extent/1000);
+      this.viewer.camera.far=Math.max(1000,extent*100);
+      this.viewer.camera.updateProjectionMatrix();
+    }
+
+    resize(){
+      if(this.viewer)this.viewer.updateSplatMesh();
+    }
+
+    prefetch(){
+      // Native PLY frames are large; only the active scene is kept in GPU memory.
     }
   }
+
   window.SplatViewer=SplatViewer;
 })();

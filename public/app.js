@@ -11,20 +11,25 @@ let playbackData = { session: null, frames: [] };
 let playbackIndex = 0;
 let playbackTimer = 0;
 let playbackLoaded = false;
+let lastPlaybackProgressCompleted = -1;
+let lastIndexedJobCompletion = null;
 let colorFleet = { phones: [], mixedFields: [], total: 0, online: 0, failed: 0 };
 let charucoData = { configured: {}, session: null, phones: [] };
 let calibrationData = { sessions: [], job: { state: 'idle' } };
+let photometricData = { profiles: [], job: { state: 'idle' } };
 let midiAccess = null;
 let midiInput = null;
 let midiLearnAction = null;
 let midiLastTrigger = { key: null, at: 0 };
 
 const MIDI_STORAGE_KEY = 'synced-splat-midi-mappings-v1';
+const SPLAT_UP_AXIS_STORAGE_KEY = 'synced-splat-scene-up-axis-v1';
 const MIDI_ACTIONS = [
   ['tab_devices', '01 Devices'],
-  ['tab_calibSync', '01.1 Calib / Sync'],
-  ['tab_capture', '01.2 Capture'],
-  ['tab_transfer', '01.3 Transfer'],
+  ['tab_calibSync', '01.1 Calibration'],
+  ['tab_synchronization', '01.2 Synchronization'],
+  ['tab_capture', '01.3 Capture and Transfer'],
+  ['tab_transfer', '01.3 Capture and Transfer (legacy)'],
   ['tab_frameReview', '02 Frame Review'],
   ['tab_splatGen', '03.1 Splat Gen'],
   ['tab_splatReview', '03.2 Splat Review'],
@@ -205,6 +210,8 @@ function updateSelectedCount() {
 }
 
 function renderCameras() {
+  cfg.exposureMs = Math.max(0.1, Math.min(100, Number(cfg.exposureMs) || 8));
+  cfg.iso = Math.max(25, Math.min(1600, Math.round(Number(cfg.iso) || 100)));
   $('#cameraGrid').innerHTML = cfg.phones.map((phone, index) => `
     <article class="cam ${phone.enabled === false ? 'excluded' : ''}" data-camera="${index}">
       <iframe title="${esc(phone.name)} WebRTC preview" data-src="${esc(phone.webrtcUrl)}" allow="autoplay; fullscreen" scrolling="no"></iframe>
@@ -221,8 +228,8 @@ function renderCameras() {
       updateSelectedCount();
     };
   });
-  $('#exposureMs').textContent = Number(cfg.exposureMs).toFixed(1);
-  $('#iso').textContent = cfg.iso;
+  $('#exposureMsInput').value = Number(cfg.exposureMs).toFixed(1).replace(/\.0$/, '');
+  $('#isoInput').value = cfg.iso;
   $('#frameRate').textContent = cfg.frameRate;
   updateSelectedCount();
 }
@@ -248,6 +255,10 @@ function readCaptureControls() {
   cfg.sessionPrefix = $('#sessionPrefix').value.trim() || 'multi-phone-splat';
   cfg.frameCount = Math.max(1, Math.min(300, Number($('#frameCountInput').value) || 90));
   cfg.jpegQuality = Math.max(1, Math.min(100, Number($('#jpegQualityInput').value) || 90));
+  cfg.exposureMs = Math.max(0.1, Math.min(100, Number($('#exposureMsInput').value) || Number(cfg.exposureMs) || 8));
+  $('#exposureMsInput').value = Number(cfg.exposureMs).toFixed(1).replace(/\.0$/, '');
+  cfg.iso = Math.max(25, Math.min(1600, Math.round(Number($('#isoInput').value) || Number(cfg.iso) || 100)));
+  $('#isoInput').value = cfg.iso;
   cfg.alignBeforeCapture = $('#alignBeforeCapture').checked;
   cfg.wakeBeforeCapture = $('#wakeBeforeCapture').checked;
   cfg.captureKind = 'yuv-jpeg';
@@ -259,11 +270,12 @@ function switchSettingsTab(id) {
 }
 
 function switchCalibrationTab(id) {
-  $$('[data-calibration-tab]').forEach(button => button.classList.toggle('active', button.dataset.calibrationTab === id));
-  $$('[data-calibration-panel]').forEach(panel => panel.classList.toggle('active', panel.dataset.calibrationPanel === id));
-  const context = { charuco: 'Synchronized board acquisition', timing: 'Leader-domain timing qualification', results: 'Intrinsics, rig poses, and fixed tag map', recalibrate: 'Single-camera pose recovery from fixed tags' };
-  $('#syncIntervalState').textContent = context[id] || '';
+  $$('#calibSync [data-calibration-tab]').forEach(button => button.classList.toggle('active', button.dataset.calibrationTab === id));
+  $$('#calibSync [data-calibration-panel]').forEach(panel => panel.classList.toggle('active', panel.dataset.calibrationPanel === id));
+  const context = { charuco: 'Synchronized board acquisition', results: 'Intrinsics, rig poses, and fixed tag map', recalibrate: 'Single-camera pose recovery from fixed tags', photometric: 'Per-camera ColorChecker correction' };
+  $('#calibrationContext').textContent = context[id] || '';
   if (id === 'results' || id === 'recalibrate') loadCalibrationPipeline();
+  if (id === 'photometric') loadPhotometricState();
 }
 
 function readCharucoControls() {
@@ -304,6 +316,13 @@ function renderCharucoState() {
   const currentReference = reference.value || configured.referenceCameraId;
   reference.innerHTML = phones.map(phone => `<option value="${esc(phone.id)}">${esc(phone.name)} / ${esc(phone.serial)}</option>`).join('');
   reference.value = phones.some(phone => phone.id === currentReference) ? currentReference : phones[0]?.id || '';
+  const resumeSelect = $('#charucoResumeSession');
+  const currentResumeSession = resumeSelect.value;
+  const resumableSessions = charucoData.resumableSessions || [];
+  resumeSelect.innerHTML = resumableSessions.length ? resumableSessions.map(item => `
+    <option value="${esc(item.id)}">${esc(item.id)} / ${item.poseCount} POSES${item.needsResolve ? ' / NEEDS RE-SOLVE' : ''}</option>
+  `).join('') : '<option value="">NO COMPLETED SESSION</option>';
+  if (resumableSessions.some(item => item.id === currentResumeSession)) resumeSelect.value = currentResumeSession;
   updateCharucoSummary();
 
   const collecting = session?.status === 'collecting';
@@ -320,6 +339,7 @@ function renderCharucoState() {
   $('#charucoImageCount').textContent = imageCount.toLocaleString();
   $('#charucoNextPose').textContent = String(poses.length + 1).padStart(3, '0');
   $('#startCharucoSessionBtn').disabled = activeSession || running;
+  $('#resumeCharucoSessionBtn').disabled = activeSession || running || !resumeSelect.value;
   $('#captureCharucoPoseBtn').disabled = autoActive ? false : (!collecting || running);
   $('#captureCharucoPoseBtn').textContent = autoActive ? 'STOP AUTO CAPTURE' : 'RESUME AUTO CAPTURE';
   $('#captureCharucoPoseBtn').classList.toggle('danger-action', autoActive);
@@ -365,6 +385,23 @@ async function captureCharucoPose() {
   } catch (error) { toast(error.message); }
 }
 
+async function resumeCharucoSession() {
+  const sessionId = $('#charucoResumeSession').value;
+  if (!sessionId) return toast('SELECT A COMPLETED CHARUCO SESSION');
+  if (!window.confirm(`Continue ${sessionId}?\n\nExisting images will be retained. Only newly captured poses will be transferred.`)) return;
+  try {
+    charucoData = await api('/api/calibration/charuco/session/resume', {
+      method: 'POST',
+      body: JSON.stringify({
+        sessionId,
+        autoCaptureIntervalMs: Math.round(Number($('#charucoAutoIntervalSec').value) * 1000)
+      })
+    });
+    renderCharucoState();
+    toast(`REOPENING CHARUCO SESSION ${sessionId}`);
+  } catch (error) { toast(error.message); }
+}
+
 async function finishCharucoSession() {
   try {
     job = await api('/api/calibration/charuco/complete', { method: 'POST', body: '{}' });
@@ -393,14 +430,32 @@ function renderSplatCalibrationProfiles() {
   const current = select.value;
   const profiles = (calibrationData.sessions || []).filter(session => session.summary?.referenceTagMapped);
   select.innerHTML = profiles.length
-    ? profiles.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${esc(String(session.summary.status).toUpperCase())}</option>`).join('')
+    ? profiles.map(session => {
+      const updates = Object.keys(session.summary.activePoseUpdates || {}).length;
+      return `<option value="${esc(session.id)}">${esc(session.id)} / ${session.needsResolve ? 'NEEDS RE-SOLVE' : esc(String(session.summary.status).toUpperCase())}${updates ? ` / ${updates} UPDATED POSE${updates === 1 ? '' : 'S'}` : ''}</option>`;
+    }).join('')
     : '<option value="">NO TAG0 CALIBRATION PROFILE</option>';
   if (profiles.some(session => session.id === current)) select.value = current;
   const selected = profiles.find(session => session.id === select.value);
   select.disabled = !enabled || !profiles.length;
+  const updateCount = Object.keys(selected?.summary?.activePoseUpdates || {}).length;
   $('#splatCalibrationStatus').textContent = enabled && selected
-    ? `TAG0 CALIBRATED / ${String(selected.summary.status).toUpperCase()}`
+    ? `TAG0 CALIBRATED / ${selected.needsResolve ? 'NEEDS RE-SOLVE' : String(selected.summary.status).toUpperCase()}${updateCount ? ` / ${updateCount} POSE UPDATED` : ''}`
     : 'DA3 ESTIMATED';
+}
+
+function renderSplatPhotometricProfiles() {
+  const select = $('#splatPhotometricProfile');
+  const enabled = $('#usePhotometricProfile').checked;
+  const current = select.value;
+  const profiles = (photometricData.profiles || []).filter(profile => profile.status === 'ready');
+  select.innerHTML = profiles.length
+    ? profiles.map(profile => `<option value="${esc(profile.id)}">${esc(profile.id)} / ${profile.readyCameras} CAMERAS / ${esc(profile.sourceSession)}</option>`).join('')
+    : '<option value="">NO COMPLETE COLOR PROFILE</option>';
+  if (profiles.some(profile => profile.id === current)) select.value = current;
+  select.disabled = !enabled || !profiles.length;
+  const selected = profiles.find(profile => profile.id === select.value);
+  $('#splatPhotometricStatus').textContent = enabled && selected ? `COLORCHECKER / ${selected.readyCameras} CAMERAS` : 'CAMERA OUTPUT';
 }
 
 function renderSplatInputs() {
@@ -412,6 +467,15 @@ function renderSplatInputs() {
     : '<option value="">NO TRANSFERRED CAPTURE</option>';
   if (sessions.some(session => session.session === currentSession)) sessionSelect.value = currentSession;
   else if (sessions.some(session => session.session === splatInputData.defaultSession)) sessionSelect.value = splatInputData.defaultSession;
+
+  const reviewSessionSelect = $('#reviewSessionSelect');
+  const currentReviewSession = reviewSessionSelect.value;
+  reviewSessionSelect.innerHTML = sessions.length
+    ? sessions.map(session => `<option value="${esc(session.session)}">${esc(session.session)} / ${session.frameCount} ${session.frameCount === 1 ? 'FRAME' : 'FRAMES'}</option>`).join('')
+    : '<option value="">NO TRANSFERRED CAPTURE</option>';
+  if (sessions.some(session => session.session === currentReviewSession)) reviewSessionSelect.value = currentReviewSession;
+  else if (sessions.some(session => session.session === splatInputData.defaultSession)) reviewSessionSelect.value = splatInputData.defaultSession;
+  reviewSessionSelect.disabled = !sessions.length;
 
   const selected = sessions.find(session => session.session === sessionSelect.value);
   const frameSelect = $('#splatInputFrame');
@@ -426,15 +490,148 @@ function renderSplatInputs() {
   $('#splatInputStatus').textContent = selected
     ? single ? `SINGLE FRAME / ${selected.frames.length} AVAILABLE` : `FULL SESSION / ${selected.frames.length} FRAMES`
     : 'NO INPUT SELECTED';
+  renderPhotometricState();
 }
 
-async function loadSplatInputs() {
+async function loadSplatInputs(session = $('#splatInputSession')?.value || null) {
   try {
-    splatInputData = await api('/api/splat-inputs');
+    const query = session ? `?session=${encodeURIComponent(session)}` : '';
+    splatInputData = await api(`/api/splat-inputs${query}`);
     renderSplatInputs();
   } catch (error) {
     toast(error.message);
   }
+}
+
+function renderPhotometricState() {
+  const volumetricSessions = splatInputData.sessions || [];
+  const captureSessions = photometricData.captureSessions || [];
+  const sessionSelect = $('#photometricSessionSelect');
+  const currentSession = sessionSelect.value;
+  const sessionOptions = [
+    ...captureSessions.map(session => ({ id: session.id, label: `${session.id} / ${session.samples?.length || 0} SAMPLES${session.needsResolve ? ' / NEEDS RE-SOLVE' : ''}` })),
+    ...volumetricSessions.map(session => ({ id: session.session, label: `${session.session} / LEGACY ${session.frameCount} ${session.frameCount === 1 ? 'FRAME' : 'FRAMES'}` }))
+  ];
+  sessionSelect.innerHTML = sessionOptions.length
+    ? sessionOptions.map(session => `<option value="${esc(session.id)}">${esc(session.label)}</option>`).join('')
+    : '<option value="">NO TRANSFERRED CAPTURE</option>';
+  if (sessionOptions.some(session => session.id === currentSession)) sessionSelect.value = currentSession;
+  else if (captureSessions.length) sessionSelect.value = captureSessions[0].id;
+  else if (sessionOptions.some(session => session.id === splatInputData.defaultSession)) sessionSelect.value = splatInputData.defaultSession;
+  sessionSelect.disabled = !sessionOptions.length;
+
+  const captureSession = photometricData.captureSession;
+  const auto = photometricData.autoCapture || {};
+  const collecting = captureSession?.status === 'collecting';
+  const sessionOpen = ['arming', 'collecting'].includes(captureSession?.status);
+  const activeWorkflow = job?.state === 'running';
+  $('#photometricCaptureSessionId').textContent = sessionOpen ? captureSession.id : 'NONE';
+  $('#photometricSampleCount').textContent = captureSession?.samples?.length || 0;
+  $('#photometricNextCapture').textContent = auto.status === 'capturing' ? 'CAPTURING' : auto.active ? `${(Number(auto.intervalMs || 2000) / 1000).toFixed(1)} S` : collecting ? 'PAUSED' : '-';
+  const intervalInput = $('#photometricIntervalSec');
+  if (document.activeElement !== intervalInput) intervalInput.value = Number(auto.intervalMs || captureSession?.intervalMs || 2000) / 1000;
+  intervalInput.disabled = collecting && auto.active;
+  $('#startPhotometricCaptureBtn').disabled = sessionOpen || activeWorkflow;
+  const selectedCaptureSession = captureSessions.find(session => session.id === sessionSelect.value);
+  $('#resumePhotometricCaptureBtn').disabled = sessionOpen || activeWorkflow || !selectedCaptureSession;
+  $('#togglePhotometricCaptureBtn').disabled = !collecting || (activeWorkflow && auto.status !== 'waiting');
+  $('#togglePhotometricCaptureBtn').textContent = auto.active ? 'PAUSE AUTO CAPTURE' : 'RESUME AUTO CAPTURE';
+  $('#finishPhotometricCaptureBtn').disabled = !collecting || activeWorkflow || !captureSession.samples?.length;
+  $('#cancelPhotometricCaptureBtn').disabled = !collecting || activeWorkflow;
+
+  const profile = photometricData.profiles?.[0] || null;
+  const activeResult = photometricData.job?.result;
+  const cameras = activeResult?.cameras || profile?.cameras || {};
+  const rows = Object.entries(cameras);
+  const ready = rows.filter(([, camera]) => camera.status === 'ready').length;
+  const detections = rows.reduce((sum, [, camera]) => sum + Number(camera.detections || 0), 0);
+  const status = activeResult?.status || profile?.status || 'not generated';
+  $('#photometricProfileStatus').textContent = String(status).toUpperCase();
+  $('#photometricReadyCount').textContent = `${ready} / ${rows.length}`;
+  $('#photometricDetectionCount').textContent = detections;
+  $('#photometricCameraSolved').textContent = `${ready} / ${rows.length}`;
+  const running = photometricData.job?.state === 'running';
+  $('#photometricSolveState').textContent = running ? 'RUNNING' : photometricData.job?.state === 'failed' ? 'FAILED' : profile ? String(profile.status).toUpperCase() : 'IDLE';
+  $('#photometricSolveState').className = running ? 'sync-warn' : photometricData.job?.state === 'failed' ? 'sync-bad' : profile?.status === 'ready' ? 'sync-good' : '';
+  $('#runPhotometricBtn').disabled = running || activeWorkflow || !sessionOptions.length;
+  $('#photometricCameraQuality').innerHTML = rows.length ? `
+    <div class="photometric-quality-header" aria-hidden="true"><span>CAMERA</span><span>CHART VIEWS</span><span>ERROR BEFORE</span><span>ERROR AFTER</span><span>STATUS</span></div>
+    ${rows.map(([cameraId, camera]) => `<div class="photometric-quality-row">
+      <strong>${esc(cameraId.toUpperCase())}</strong>
+      <span>${camera.detections || 0} / ${camera.imagesScanned || 0}</span>
+      <code>${Number.isFinite(camera.rmsBefore) ? camera.rmsBefore.toFixed(2) : '-'} RGB</code>
+      <code>${Number.isFinite(camera.rmsAfter) ? camera.rmsAfter.toFixed(2) : '-'} RGB</code>
+      <b class="${camera.status === 'ready' ? 'sync-good' : 'sync-warn'}">${esc(String(camera.status).toUpperCase())}</b>
+    </div>`).join('')}` : '<p class="empty-state">Generate a profile to inspect chart detections and residual color error.</p>';
+  $('#photometricOutputs').innerHTML = profile
+    ? `<div class="calibration-output-row"><strong>PROFILE</strong><code title="${esc(profile.profilePath)}">${esc(profile.profilePath)}</code></div><div class="calibration-output-row"><strong>SOURCE</strong><code>${esc(profile.sourceSession)}</code></div>`
+    : `<p class="empty-state">${esc(photometricData.job?.failure || 'Select a transferred session containing the ColorChecker in view.')}</p>`;
+  renderSplatPhotometricProfiles();
+}
+
+async function loadPhotometricState() {
+  try {
+    photometricData = await api('/api/photometric');
+    renderPhotometricState();
+  } catch (error) { toast(error.message); }
+}
+
+async function runPhotometricSolve() {
+  const sessionId = $('#photometricSessionSelect').value;
+  if (!sessionId) return toast('SELECT A TRANSFERRED COLORCHECKER CAPTURE');
+  try {
+    photometricData.job = await api('/api/photometric/solve', { method: 'POST', body: JSON.stringify({ sessionId }) });
+    renderPhotometricState();
+    toast('COLORCHECKER CALIBRATION STARTED');
+  } catch (error) { toast(error.message); }
+}
+
+async function startPhotometricCapture() {
+  try {
+    photometricData = await api('/api/photometric/capture/start', { method: 'POST', body: JSON.stringify({ intervalMs: Number($('#photometricIntervalSec').value) * 1000 }) });
+    renderPhotometricState();
+    toast('COLORCHECKER AUTO CAPTURE STARTING');
+  } catch (error) { toast(error.message); }
+}
+
+async function resumePhotometricCapture() {
+  const sessionId = $('#photometricSessionSelect').value;
+  if (!sessionId) return toast('SELECT A TRANSFERRED COLORCHECKER SESSION');
+  try {
+    photometricData = await api('/api/photometric/capture/resume', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId, intervalMs: Number($('#photometricIntervalSec').value) * 1000 })
+    });
+    renderPhotometricState();
+    toast('COLORCHECKER SESSION REOPENING');
+  } catch (error) { toast(error.message); }
+}
+
+async function togglePhotometricCapture() {
+  const active = photometricData.autoCapture?.active;
+  try {
+    photometricData = await api(active ? '/api/photometric/capture/auto/stop' : '/api/photometric/capture/auto/start', {
+      method: 'POST', body: JSON.stringify({ intervalMs: Number($('#photometricIntervalSec').value) * 1000 })
+    });
+    renderPhotometricState();
+    toast(active ? 'COLORCHECKER AUTO CAPTURE PAUSED' : 'COLORCHECKER AUTO CAPTURE RESUMED');
+  } catch (error) { toast(error.message); }
+}
+
+async function finishPhotometricCapture() {
+  try {
+    await api('/api/photometric/capture/finish', { method: 'POST', body: '{}' });
+    await loadPhotometricState();
+    toast('TRANSFERRING COLORCHECKER SAMPLES');
+  } catch (error) { toast(error.message); }
+}
+
+async function cancelPhotometricCapture() {
+  try {
+    photometricData = await api('/api/photometric/capture/cancel', { method: 'POST', body: '{}' });
+    renderPhotometricState();
+    toast('COLORCHECKER SESSION CANCELLED');
+  } catch (error) { toast(error.message); }
 }
 
 function renderCalibrationPipeline() {
@@ -444,19 +641,23 @@ function renderCalibrationPipeline() {
     const select = $(`#${id}`);
     const current = select.value;
     const available = id === 'recalibrationSessionSelect' ? sessions.filter(session => session.summary) : sessions;
-    select.innerHTML = available.length ? available.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${session.transferredPoses} POSES</option>`).join('') : '<option value="">NO TRANSFERRED SESSION</option>';
+    select.innerHTML = available.length ? available.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${session.transferredPoses} POSES${session.needsResolve ? ' / NEEDS RE-SOLVE' : ''}</option>`).join('') : '<option value="">NO TRANSFERRED SESSION</option>';
     if (available.some(session => session.id === current)) select.value = current;
   }
   renderSplatCalibrationProfiles();
   renderCalibrationResult();
   renderRecalibrationControls();
+  renderFullArrayRecalibrationControls();
   const running = jobState.state === 'running';
-  $('#runCalibrationBtn').disabled = running || !sessions.length;
+  $('#runCalibrationBtn').disabled = running || job?.state === 'running' || !sessions.length || selectedCalibrationSession()?.status !== 'captured';
   $('#runRecalibrationBtn').disabled = running || !selectedCalibrationSession('recalibrationSessionSelect');
+  $('#runFullArrayRecalibrationBtn').disabled = running || !selectedCalibrationSession('recalibrationSessionSelect');
   $('#calibrationSolveState').textContent = jobState.mode === 'solve' ? String(jobState.state).toUpperCase() : 'IDLE';
   $('#calibrationSolveState').className = jobState.mode === 'solve' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'solve' ? 'sync-warn' : jobState.mode === 'solve' && jobState.state === 'complete' ? 'sync-good' : '';
   $('#quickRecalibrationState').textContent = jobState.mode === 'recalibrate' ? String(jobState.state).toUpperCase() : 'IDLE';
   $('#quickRecalibrationState').className = jobState.mode === 'recalibrate' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'recalibrate' ? 'sync-warn' : jobState.mode === 'recalibrate' && jobState.state === 'complete' ? 'sync-good' : '';
+  $('#fullArrayRecalibrationState').textContent = jobState.mode === 'recalibrate-array' ? String(jobState.state).toUpperCase() : 'IDLE';
+  $('#fullArrayRecalibrationState').className = jobState.mode === 'recalibrate-array' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'recalibrate-array' ? 'sync-warn' : jobState.mode === 'recalibrate-array' && jobState.state === 'complete' ? 'sync-good' : '';
 }
 
 function renderCalibrationResult() {
@@ -470,7 +671,8 @@ function renderCalibrationResult() {
       ? `${summary.aprilTagsReady} / ${summary.aprilTagsMapped} READY`
       : `${summary.aprilTagsMapped} MAPPED`
     : '-';
-  $('#calibrationProfileStatus').textContent = summary ? String(summary.status).toUpperCase() : 'NOT SOLVED';
+  $('#calibrationProfileStatus').textContent = session?.needsResolve ? 'NEEDS RE-SOLVE' : summary ? String(summary.status).toUpperCase() : 'NOT SOLVED';
+  $('#runCalibrationBtn').textContent = session?.needsResolve ? `RE-SOLVE WITH ${session.transferredPoses} POSES` : 'GENERATE CALIBRATION PROFILE';
   const quality = summary?.cameraQuality || {};
   const rows = Object.entries(quality);
   $('#calibrationCameraSolved').textContent = `${summary?.extrinsicsSolved || 0} / ${session?.cameras?.length || 0}`;
@@ -504,23 +706,66 @@ function renderRecalibrationControls() {
   if (session?.cameras?.some(camera => camera.id === current)) cameraSelect.value = current;
   $('#recalibrationProfile').textContent = session?.id || 'NONE';
   $('#recalibrationCameraState').textContent = cameraSelect.value ? cameraSelect.value.toUpperCase() : '-';
-  const result = calibrationData.job?.mode === 'recalibrate' ? calibrationData.job.result : null;
+  const resultSelect = $('#recalibrationResultSelect');
+  const currentResult = resultSelect.value;
+  const candidates = (session?.recalibrations || []).filter(result => result.cameraId === cameraSelect.value);
+  resultSelect.innerHTML = candidates.length ? candidates.map(result => `
+    <option value="${esc(result.fileName)}">${esc(new Date(result.createdAt).toLocaleString())} / ${esc(String(result.status).toUpperCase())}${result.active ? ' / ACTIVE' : ''}</option>
+  `).join('') : '<option value="">NO RECALIBRATION RESULTS</option>';
+  if (candidates.some(result => result.fileName === currentResult)) resultSelect.value = currentResult;
+  const result = candidates.find(item => item.fileName === resultSelect.value) || null;
   $('#recalibrationTagCount').textContent = result?.usedTagIds?.length ?? '-';
   $('#recalibrationResultState').textContent = calibrationData.job?.mode === 'recalibrate' ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
-  const arrayValidation = result?.arrayValidation;
   const positionCm = Number.isFinite(result?.positionDeltaM) ? result.positionDeltaM * 100 : null;
   const rotationDeg = Number.isFinite(result?.rotationDeltaDeg) ? result.rotationDeltaDeg : null;
   const rejected = result?.rejectedTags || [];
+  const active = Boolean(result?.active);
+  $('#recalibrationActiveState').textContent = active ? 'ACTIVE FOR SPLATS' : result ? 'CANDIDATE' : 'NOT ACTIVE';
+  $('#recalibrationActiveState').className = active ? 'sync-good' : result ? 'sync-warn' : '';
+  $('#promoteRecalibrationBtn').disabled = !result || result.status !== 'ready' || active || calibrationData.job?.state === 'running';
+  $('#promoteRecalibrationBtn').textContent = active ? 'POSE ACTIVE FOR SPLATS' : 'USE POSE FOR SPLATS';
   $('#recalibrationOutput').innerHTML = result ? `
     <div class="recalibration-result">
-      <strong>${esc(result.cameraId.toUpperCase())}</strong><b>${esc(result.status.toUpperCase())}</b>
+      <strong>${esc(result.cameraId.toUpperCase())}</strong><b class="${result.status === 'ready' ? 'sync-good' : 'sync-warn'}">${esc(result.status.toUpperCase())}</b>
       <span>DELTA ${positionCm == null ? '-' : `${positionCm.toFixed(2)} CM`} / ${rotationDeg == null ? '-' : `${rotationDeg.toFixed(2)} DEG`}</span>
       <span>RMS ${Number.isFinite(result.rmsReprojectionErrorPx) ? `${result.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'} / ${result.inlierCornerCount ?? '-'} OF ${result.totalCornerCount ?? '-'} CORNERS</span>
       <span>TAGS USED ${esc(result.usedTagIds.join(', ') || '-')} / REJECTED ${esc(rejected.map(item => item.tagId).join(', ') || '-')}</span>
-      <span>ARRAY ${arrayValidation?.readyStationaryCameraCount ?? 0} / ${arrayValidation?.stationaryCameraCount ?? 0} STATIONARY CAMERAS READY</span>
+      <span>ARRAY ${result.readyStationaryCameraCount ?? 0} / ${result.stationaryCameraCount ?? 0} STATIONARY CAMERAS READY</span>
+      <span>PROFILE STATE ${active ? 'THIS POSE IS USED BY SPLAT GEN' : 'BASE EXTRINSIC IS STILL ACTIVE'}</span>
       <code>${esc(result.outputPath)}</code>
     </div>
   ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate' && calibrationData.job?.failure || 'The array capture will validate mapped tags and recover the selected camera pose.')}</p>`;
+}
+
+function renderFullArrayRecalibrationControls() {
+  const session = selectedCalibrationSession('recalibrationSessionSelect');
+  const candidates = session?.fullArrayRecalibrations || [];
+  const select = $('#fullArrayResultSelect');
+  const current = select.value;
+  select.innerHTML = candidates.length ? candidates.map(result => `
+    <option value="${esc(result.id)}">${esc(new Date(result.createdAt).toLocaleString())} / ${result.readyCameraCount} OF ${result.cameraCount} READY${result.active ? ' / ACTIVE' : ''}</option>
+  `).join('') : '<option value="">NO FULL-ARRAY RESULTS</option>';
+  if (candidates.some(result => result.id === current)) select.value = current;
+  const result = candidates.find(item => item.id === select.value) || null;
+  const active = Boolean(result?.active);
+  $('#fullArrayCameraCount').value = session?.cameras?.length ? `${session.cameras.length} / ALL REQUIRED` : '-';
+  $('#fullArrayActiveState').textContent = active ? 'ACTIVE FOR SPLATS' : result ? `${result.readyCameraCount} / ${result.cameraCount} READY` : 'NOT ACTIVE';
+  $('#fullArrayActiveState').className = active ? 'sync-good' : result?.status === 'ready' ? 'sync-good' : result ? 'sync-warn' : '';
+  $('#promoteFullArrayRecalibrationBtn').disabled = !result || result.status !== 'ready' || active || calibrationData.job?.state === 'running';
+  $('#promoteFullArrayRecalibrationBtn').textContent = active ? 'ALL POSES ACTIVE FOR SPLATS' : 'USE ALL POSES FOR SPLATS';
+  const rows = Object.entries(result?.cameras || {});
+  $('#fullArrayRecalibrationOutput').innerHTML = rows.length ? `
+    <div class="full-array-quality-header" aria-hidden="true"><span>CAMERA</span><span>DETECTED</span><span>USED</span><span>RMS</span><span>DELTA</span><span>STATUS</span></div>
+    ${rows.map(([cameraId, camera]) => `
+      <div class="full-array-quality-row">
+        <strong>${esc(cameraId.toUpperCase())}</strong>
+        <span title="${esc((camera.detectedTagIds || []).join(', ') || 'NONE')}">${camera.detectedTagIds?.length || 0}</span>
+        <span title="${esc((camera.usedTagIds || []).join(', ') || 'NONE')}">${camera.usedTagIds?.length || 0}</span>
+        <code>${Number.isFinite(camera.rmsReprojectionErrorPx) ? `${camera.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
+        <span>${Number.isFinite(camera.positionDeltaM) ? `${(camera.positionDeltaM * 100).toFixed(1)} CM` : '-'} / ${Number.isFinite(camera.rotationDeltaDeg) ? `${camera.rotationDeltaDeg.toFixed(1)} DEG` : '-'}</span>
+        <b class="${camera.status === 'ready' ? 'sync-good' : camera.status === 'failed' ? 'sync-bad' : 'sync-warn'}" title="${esc(camera.failure || '')}">${esc(String(camera.failure || camera.status).toUpperCase())}</b>
+      </div>`).join('')}
+  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate-array' && calibrationData.job?.failure || 'Capture one synchronized image from every camera with the fixed AprilTags visible.')}</p>`;
 }
 
 async function loadCalibrationPipeline() {
@@ -553,6 +798,49 @@ async function runQuickRecalibration() {
     calibrationData.job = await api('/api/calibration/recalibrate', { method: 'POST', body: JSON.stringify({ sessionId: session.id, cameraId }) });
     await loadCalibrationPipeline();
     toast(calibrationData.job.state === 'complete' ? `${cameraId.toUpperCase()} RECALIBRATED` : calibrationData.job.failure);
+  } catch (error) { toast(error.message); }
+}
+
+async function promoteQuickRecalibration() {
+  const session = selectedCalibrationSession('recalibrationSessionSelect');
+  const result = (session?.recalibrations || []).find(item => item.fileName === $('#recalibrationResultSelect').value);
+  if (!session || !result) return toast('SELECT A RECALIBRATION RESULT');
+  const positionCm = Number.isFinite(result.positionDeltaM) ? (result.positionDeltaM * 100).toFixed(2) : '-';
+  const rotationDeg = Number.isFinite(result.rotationDeltaDeg) ? result.rotationDeltaDeg.toFixed(2) : '-';
+  if (!window.confirm(`Use this ${result.cameraId.toUpperCase()} pose for future splats?\n\nRMS: ${Number(result.rmsReprojectionErrorPx).toFixed(3)} px\nDelta: ${positionCm} cm / ${rotationDeg} deg\n\nThe current extrinsics file will be backed up first.`)) return;
+  $('#promoteRecalibrationBtn').disabled = true;
+  try {
+    await api('/api/calibration/recalibrate/promote', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId: session.id, resultFile: result.fileName })
+    });
+    await loadCalibrationPipeline();
+    toast(`${result.cameraId.toUpperCase()} POSE IS NOW ACTIVE FOR SPLATS`);
+  } catch (error) { toast(error.message); }
+}
+
+async function runFullArrayRecalibration() {
+  const session = selectedCalibrationSession('recalibrationSessionSelect');
+  if (!session) return toast('SELECT A CALIBRATION PROFILE');
+  if (!window.confirm(`Recalculate all ${session.cameras.length} camera poses from the fixed AprilTag map?\n\nA camera can be solved from one mapped tag. Intrinsics will remain unchanged.`)) return;
+  $('#runFullArrayRecalibrationBtn').disabled = true;
+  try {
+    calibrationData.job = await api('/api/calibration/recalibrate-array', { method: 'POST', body: JSON.stringify({ sessionId: session.id }) });
+    await loadCalibrationPipeline();
+    toast(calibrationData.job.state === 'complete' ? `${calibrationData.job.result.readyCameraCount} OF ${calibrationData.job.result.cameraCount} CAMERAS READY` : calibrationData.job.failure);
+  } catch (error) { toast(error.message); }
+}
+
+async function promoteFullArrayRecalibration() {
+  const session = selectedCalibrationSession('recalibrationSessionSelect');
+  const result = (session?.fullArrayRecalibrations || []).find(item => item.id === $('#fullArrayResultSelect').value);
+  if (!session || !result) return toast('SELECT A FULL-ARRAY RESULT');
+  if (!window.confirm(`Activate all ${result.cameraCount} recalibrated poses for future splats?\n\nThe current extrinsics and calibration summary will be backed up first.`)) return;
+  $('#promoteFullArrayRecalibrationBtn').disabled = true;
+  try {
+    await api('/api/calibration/recalibrate-array/promote', { method: 'POST', body: JSON.stringify({ sessionId: session.id, resultId: result.id }) });
+    await loadCalibrationPipeline();
+    toast('ALL RECALIBRATED POSES ARE NOW ACTIVE FOR SPLATS');
   } catch (error) { toast(error.message); }
 }
 
@@ -872,12 +1160,13 @@ async function save() {
   toast('CONFIGURATION SAVED');
 }
 
-async function run(mode, stayOnCapture = false) {
+async function run(mode, stayOnCapture = false, options = {}) {
   try {
     readCaptureControls();
     if (!selectedPhoneCount() && mode !== 'compute') throw new Error('Select at least one phone');
     cfg = await api('/api/config', { method: 'PUT', body: JSON.stringify(cfg) });
     const useCalibratedCameras = (mode === 'compute' || mode === 'full') && $('#useCalibratedCameras').checked;
+    const usePhotometricProfile = (mode === 'compute' || mode === 'full') && $('#usePhotometricProfile').checked;
     const selectedFrameSession = mode === 'compute' ? $('#splatInputSession').value : null;
     if (mode === 'compute' && !selectedFrameSession) throw new Error('Select a transferred capture session');
     const selectedFrame = mode === 'compute' && $('#splatFrameScope').value === 'single'
@@ -889,15 +1178,18 @@ async function run(mode, stayOnCapture = false) {
         mode,
         useCalibratedCameras,
         calibrationSessionId: useCalibratedCameras ? $('#splatCalibrationSession').value : null,
+        usePhotometricProfile,
+        photometricProfileId: usePhotometricProfile ? $('#splatPhotometricProfile').value : null,
         frameSession: selectedFrameSession,
-        frameFolder: selectedFrame
+        frameFolder: selectedFrame,
+        ...options
       })
     });
     renderJob();
     const messages = {
       apply: 'APPLYING CAMERA CONFIGURATION', sync: 'REFRESHING CLOCK SYNCHRONIZATION',
       capture: 'PHASE-ALIGNED CAPTURE STARTED', transfer: 'ADB TRANSFER STARTED',
-      'capture-transfer': 'CAPTURING AND TRANSFERRING ONE FRAME',
+      'capture-transfer': options.singleFrame ? 'CAPTURING AND TRANSFERRING ONE FRAME' : 'CAPTURING AND TRANSFERRING SEQUENCE',
       compute: 'GAUSSIAN SPLAT COMPUTE STARTED', full: 'FULL WORKFLOW STARTED'
     };
     toast(messages[mode]);
@@ -959,9 +1251,10 @@ function renderSyncReview() {
   }).join('');
 }
 
-async function loadSyncReview() {
+async function loadSyncReview(session = $('#reviewSessionSelect')?.value || null) {
   try {
-    reviewData = await api('/api/sync-frames');
+    const query = session ? `?session=${encodeURIComponent(session)}` : '';
+    reviewData = await api(`/api/sync-frames${query}`);
     reviewIndex = Math.min(reviewIndex, Math.max(0, (reviewData.frames?.length || 1) - 1));
     renderSyncReview();
     renderTransferView();
@@ -979,19 +1272,30 @@ function showReviewFrame(index) {
 }
 
 function organizeWorkflowLayout() {
-  const groups = [
-    { host: '#deviceWorkflowPanels', ids: ['calibSync', 'capture', 'transfer'], active: 'calibSync' },
-    { host: '#splatWorkflowPanels', ids: ['splatGen', 'splatReview'], active: 'splatGen' }
-  ];
-  for (const group of groups) {
-    const host = $(group.host);
-    for (const id of group.ids) {
-      const panel = $(`#${id}`);
-      panel.classList.remove('view', 'active');
-      panel.classList.add('workflow-subview');
-      panel.classList.toggle('active', id === group.active);
-      host.appendChild(panel);
-    }
+  const deviceHost = $('#deviceWorkflowPanels');
+  for (const id of ['calibSync', 'synchronization', 'captureTransfer']) {
+    const panel = $(`#${id}`);
+    panel.classList.remove('view', 'active');
+    panel.classList.add('workflow-subview');
+    panel.classList.toggle('active', id === 'calibSync');
+    deviceHost.appendChild(panel);
+  }
+  const timingPanel = $('[data-calibration-panel="timing"]');
+  timingPanel.classList.add('active');
+  $('#synchronizationPanelHost').appendChild(timingPanel);
+  for (const id of ['capture', 'transfer']) {
+    const panel = $(`#${id}`);
+    panel.classList.remove('view', 'active');
+    panel.classList.add('workflow-subview', 'active');
+    $('#captureTransferPanels').appendChild(panel);
+  }
+  const splatHost = $('#splatWorkflowPanels');
+  for (const id of ['splatGen', 'splatReview']) {
+    const panel = $(`#${id}`);
+    panel.classList.remove('view', 'active');
+    panel.classList.add('workflow-subview');
+    panel.classList.toggle('active', id === 'splatGen');
+    splatHost.appendChild(panel);
   }
 }
 
@@ -999,7 +1303,7 @@ function switchDeviceTab(id) {
   $$('[data-device-tab]').forEach(button => button.classList.toggle('active', button.dataset.deviceTab === id));
   $$('#deviceWorkflowPanels > .workflow-subview').forEach(panel => panel.classList.toggle('active', panel.id === id));
   if (id === 'calibSync') loadCharucoState();
-  if (id === 'transfer') loadSyncReview();
+  if (id === 'captureTransfer') loadSyncReview();
 }
 
 function switchSplatTab(id) {
@@ -1012,7 +1316,8 @@ function switchSplatTab(id) {
 }
 
 function switchTab(id) {
-  const deviceTabs = ['calibSync', 'capture', 'transfer'];
+  if (id === 'capture' || id === 'transfer') id = 'captureTransfer';
+  const deviceTabs = ['calibSync', 'synchronization', 'captureTransfer'];
   const splatTabs = ['splatGen', 'splatReview'];
   const topLevel = deviceTabs.includes(id) ? 'devices' : splatTabs.includes(id) ? 'splat' : id;
   $$('.tab').forEach(button => button.classList.toggle('active', button.dataset.tab === topLevel));
@@ -1106,7 +1411,7 @@ function renderTransferView() {
   const total = Number(transfer?.total || 0);
   const failed = Array.isArray(transfer?.failed) ? transfer.failed.length : Number(transfer?.failed || 0);
   const percent = total ? Math.round((completed / total) * 100) : 0;
-  const session = job?.session || reviewData?.session || '-';
+  const session = job?.session || splatInputData.defaultSession || '-';
   $('#transferCompleted').textContent = `${completed} / ${total}`;
   $('#transferFailed').textContent = failed.toLocaleString();
   $('#transferSession').textContent = session;
@@ -1116,7 +1421,7 @@ function renderTransferView() {
     ? job.phase
     : total ? `${completed} of ${total} files ingested` : 'No transfer running';
 
-  const frameGroups = reviewData?.frames?.length || 0;
+  const frameGroups = (splatInputData.sessions || []).find(item => item.session === session)?.frameCount || 0;
   $('#transferDetail').innerHTML = total || frameGroups
     ? [
       ['SESSION DIRECTORY', session],
@@ -1138,6 +1443,11 @@ async function pollSplatProgress() {
     const splats = await api('/api/splats');
     if (splats.progress) splatProgress = splats.progress;
     renderSplatProgress();
+    const completed = Number(splatProgress.completed ?? -1);
+    if (playbackLoaded && completed !== lastPlaybackProgressCompleted && !viewer?.loading) {
+      lastPlaybackProgressCompleted = completed;
+      await refreshPlaybackSessions($('#splatSession').value);
+    }
   } catch {}
 }
 
@@ -1167,7 +1477,7 @@ function renderJob() {
   $('#dialogProcessLogs').scrollTop = $('#dialogProcessLogs').scrollHeight;
   $('.capture-status').classList.toggle('complete', job.state === 'complete');
   $('.capture-status').classList.toggle('failed', job.state === 'failed');
-  $$('#applyBtn,#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn').forEach(button => { button.disabled = job.state === 'running'; });
+  $$('#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn').forEach(button => { button.disabled = job.state === 'running'; });
   $('#stopBtn').disabled = job.state !== 'running';
   initPipeline(job.workflow);
   renderCaptureMetrics();
@@ -1204,8 +1514,8 @@ async function loadPlaybackSession(session) {
   $('#frameCount').textContent = `${frames.length} / ${playbackData.total || frames.length} splat frames ready`;
   if (!frames.length) {
     $('#playbackScene').textContent = `${session} / NO FRAMES`;
-    $('#playbackStatus').textContent = 'NO COMPLETED GLB FRAMES';
-    $('#viewerEmpty').textContent = 'NO COMPLETED GLB FRAMES IN THIS SESSION';
+    $('#playbackStatus').textContent = 'NO GAUSSIAN PLY FRAMES';
+    $('#viewerEmpty').textContent = 'NO GAUSSIAN PLY FRAMES IN THIS SESSION';
     return;
   }
   await showPlaybackFrame(0);
@@ -1225,7 +1535,7 @@ async function refreshPlaybackSessions(preferredSession) {
       select.innerHTML = '<option value="">NO SPLAT SESSIONS FOUND</option>';
       select.disabled = true;
       $('#frameCount').textContent = '0 splat frames ready';
-      $('#playbackStatus').textContent = 'NO COMPLETED GLB FRAMES';
+      $('#playbackStatus').textContent = 'NO GAUSSIAN PLY FRAMES';
       $('#viewerEmpty').classList.remove('hidden');
       $('#viewerEmpty').textContent = 'SELECT OR GENERATE A SPLAT SESSION';
       return;
@@ -1241,7 +1551,10 @@ async function refreshPlaybackSessions(preferredSession) {
 
 async function initPlayback() {
   try {
-    if (!viewer) viewer = new SplatViewer($('#splatCanvas'));
+    if (!viewer) {
+      viewer = new SplatViewer($('#splatCanvas'));
+      viewer.setUpAxis($('#sceneUpAxis').value);
+    }
     playbackLoaded = true;
     await refreshPlaybackSessions();
   } catch (error) {
@@ -1260,13 +1573,13 @@ async function showPlaybackFrame(index) {
   $('#timeline').value = playbackIndex;
   $('#currentTime').textContent = playbackTime(playbackIndex);
   $('#playbackScene').textContent = `${playbackData.session} / FRAME ${String(frame.index + 1).padStart(6, '0')} / ${String(playbackData.total || frames.length).padStart(6, '0')}`;
-  $('#playbackStatus').textContent = 'LOADING GLB POINT CLOUD';
+  $('#playbackStatus').textContent = 'LOADING GAUSSIAN PLY';
   player.classList.add('loading');
   try {
     const applied = await viewer.load(frame.url);
     if (!applied) return;
     $('#viewerEmpty').classList.add('hidden');
-    $('#playbackStatus').textContent = `${viewer.count.toLocaleString()} POINTS${frame.groupedLeaderNs == null ? '' : ` / LEADER ${frame.groupedLeaderNs}`}`;
+    $('#playbackStatus').textContent = `${viewer.count.toLocaleString()} GAUSSIANS${frame.groupedLeaderNs == null ? '' : ` / LEADER ${frame.groupedLeaderNs}`}`;
     viewer.prefetch(frames[playbackIndex + 1]?.url);
   } catch (error) {
     $('#viewerEmpty').classList.remove('hidden');
@@ -1318,21 +1631,36 @@ async function boot() {
   $$('[data-settings-tab]').forEach(button => { button.onclick = () => switchSettingsTab(button.dataset.settingsTab); });
   $$('[data-calibration-tab]').forEach(button => { button.onclick = () => switchCalibrationTab(button.dataset.calibrationTab); });
   $('#startCharucoSessionBtn').onclick = startCharucoSession;
+  $('#resumeCharucoSessionBtn').onclick = resumeCharucoSession;
   $('#captureCharucoPoseBtn').onclick = captureCharucoPose;
   $('#finishCharucoSessionBtn').onclick = finishCharucoSession;
   $('#cancelCharucoSessionBtn').onclick = cancelCharucoSession;
   $('#runCalibrationBtn').onclick = runCalibrationSolve;
   $('#runRecalibrationBtn').onclick = runQuickRecalibration;
+  $('#promoteRecalibrationBtn').onclick = promoteQuickRecalibration;
+  $('#runFullArrayRecalibrationBtn').onclick = runFullArrayRecalibration;
+  $('#promoteFullArrayRecalibrationBtn').onclick = promoteFullArrayRecalibration;
+  $('#runPhotometricBtn').onclick = runPhotometricSolve;
+  $('#startPhotometricCaptureBtn').onclick = startPhotometricCapture;
+  $('#resumePhotometricCaptureBtn').onclick = resumePhotometricCapture;
+  $('#togglePhotometricCaptureBtn').onclick = togglePhotometricCapture;
+  $('#finishPhotometricCaptureBtn').onclick = finishPhotometricCapture;
+  $('#cancelPhotometricCaptureBtn').onclick = cancelPhotometricCapture;
+  $('#photometricSessionSelect').onchange = renderPhotometricState;
   $('#calibrationSessionSelect').onchange = renderCalibrationResult;
-  $('#recalibrationSessionSelect').onchange = renderRecalibrationControls;
+  $('#recalibrationSessionSelect').onchange = () => { renderRecalibrationControls(); renderFullArrayRecalibrationControls(); };
   $('#recalibrationCameraSelect').onchange = renderRecalibrationControls;
+  $('#recalibrationResultSelect').onchange = renderRecalibrationControls;
+  $('#fullArrayResultSelect').onchange = renderFullArrayRecalibrationControls;
   $('#splatCalibrationSession').onchange = renderSplatCalibrationProfiles;
   $('#useCalibratedCameras').onchange = renderSplatCalibrationProfiles;
-  $('#splatInputSession').onchange = renderSplatInputs;
+  $('#splatPhotometricProfile').onchange = renderSplatPhotometricProfiles;
+  $('#usePhotometricProfile').onchange = renderSplatPhotometricProfiles;
+  $('#splatInputSession').onchange = event => loadSplatInputs(event.target.value);
   $('#splatFrameScope').onchange = renderSplatInputs;
   $('#splatInputFrame').onchange = renderSplatInputs;
-  $('#refreshSplatInputs').onclick = loadSplatInputs;
-  $('#captureSingleSplatFrame').onclick = () => run('capture-transfer', true);
+  $('#refreshSplatInputs').onclick = () => loadSplatInputs();
+  $('#captureSingleSplatFrame').onclick = () => run('capture-transfer', true, { singleFrame: true });
   $('#connectMidiBtn').onclick = connectMidi;
   $('#midiInput').onchange = event => bindMidiInput(event.target.value);
   $('#clearMidiMappingsBtn').onclick = () => {
@@ -1351,14 +1679,17 @@ async function boot() {
   $('#gatewayBtn').onclick = startGateway;
   $('#wakeBtn').onclick = relaunchPhones;
   $('#cameraFacing').onchange = changeCamera;
-  $('#applyBtn').onclick = () => run('apply', true);
   $('#syncBtn').onclick = () => run('sync', true);
-  $('#captureBtn').onclick = () => run('capture', true);
+  $('#captureBtn').onclick = () => run('capture-transfer', true);
   $('#transferBtn').onclick = () => run('transfer', true);
   $('#computeBtn').onclick = () => run('compute', true);
   $('#fullRunBtn').onclick = () => run('full');
   $('#stopBtn').onclick = stopWorkflow;
-  $('#refreshReview').onclick = loadSyncReview;
+  $('#refreshReview').onclick = () => loadSyncReview();
+  $('#reviewSessionSelect').onchange = event => {
+    reviewIndex = 0;
+    loadSyncReview(event.target.value);
+  };
   $('#reviewPrev').onclick = () => showReviewFrame(reviewIndex - 1);
   $('#reviewNext').onclick = () => showReviewFrame(reviewIndex + 1);
   $('#reviewScrubber').oninput = event => showReviewFrame(Number(event.target.value));
@@ -1379,12 +1710,57 @@ async function boot() {
     button.onclick = () => {
       const key = button.dataset.step;
       const direction = Number(button.dataset.dir);
-      const step = key === 'exposureMs' ? 0.5 : key === 'iso' ? 25 : 1;
-      cfg[key] = Math.max(key === 'iso' ? 25 : 1, Number(cfg[key]) + direction * step);
+      cfg[key] = Math.max(1, Number(cfg[key]) + direction);
+      renderCameras();
+    };
+  });
+  const exposurePresets = [1, 2, 4, 5, 8, 10, 16, 25, 30];
+  $('#exposureMsInput').oninput = event => {
+    const value = Number(event.target.value);
+    if (Number.isFinite(value) && value >= 0.1 && value <= 100) cfg.exposureMs = value;
+  };
+  $('#exposureMsInput').onchange = () => {
+    readCaptureControls();
+    renderCameras();
+  };
+  $$('[data-exposure-step]').forEach(button => {
+    button.onclick = () => {
+      const current = Number($('#exposureMsInput').value) || Number(cfg.exposureMs) || 8;
+      const direction = Number(button.dataset.exposureStep);
+      const next = direction > 0
+        ? exposurePresets.find(value => value > current) ?? exposurePresets.at(-1)
+        : [...exposurePresets].reverse().find(value => value < current) ?? exposurePresets[0];
+      cfg.exposureMs = next;
+      renderCameras();
+    };
+  });
+  const isoPresets = [100, 200, 400, 800, 1600];
+  $('#isoInput').oninput = event => {
+    const value = Number(event.target.value);
+    if (Number.isFinite(value) && value >= 25 && value <= 1600) cfg.iso = Math.round(value);
+  };
+  $('#isoInput').onchange = () => {
+    readCaptureControls();
+    renderCameras();
+  };
+  $$('[data-iso-step]').forEach(button => {
+    button.onclick = () => {
+      const current = Number($('#isoInput').value) || Number(cfg.iso) || 100;
+      const direction = Number(button.dataset.isoStep);
+      const next = direction > 0
+        ? isoPresets.find(value => value > current) ?? isoPresets.at(-1)
+        : [...isoPresets].reverse().find(value => value < current) ?? isoPresets[0];
+      cfg.iso = next;
       renderCameras();
     };
   });
   $('#splatSession').onchange = event => loadPlaybackSession(event.target.value).catch(error => toast(error.message));
+  const savedUpAxis = localStorage.getItem(SPLAT_UP_AXIS_STORAGE_KEY) || '-Y';
+  $('#sceneUpAxis').value = ['+X', '-X', '+Y', '-Y', '+Z', '-Z'].includes(savedUpAxis) ? savedUpAxis : '-Y';
+  $('#sceneUpAxis').onchange = event => {
+    localStorage.setItem(SPLAT_UP_AXIS_STORAGE_KEY, event.target.value);
+    viewer?.setUpAxis(event.target.value);
+  };
   $('#refreshSplats').onclick = () => refreshPlaybackSessions($('#splatSession').value).catch(error => toast(error.message));
   $('#playBtn').onclick = togglePlayback;
   $('#timeline').oninput = event => showPlaybackFrame(Number(event.target.value));
@@ -1394,18 +1770,24 @@ async function boot() {
     try {
       job = await api('/api/job');
       renderJob();
+      if (job?.completedAt && job.completedAt !== lastIndexedJobCompletion) {
+        lastIndexedJobCompletion = job.completedAt;
+        await loadSplatInputs();
+      }
     } catch {}
   }, 800);
   setInterval(renderElapsed, 100);
+  await loadSplatInputs();
+  lastIndexedJobCompletion = job?.completedAt || null;
   await loadSyncReview();
   await loadCharucoState();
   await loadCalibrationPipeline();
-  await loadSplatInputs();
+  await loadPhotometricState();
   await pollSplatProgress();
   setInterval(pollSplatProgress, 1500);
   setInterval(loadCharucoState, 2000);
   setInterval(loadCalibrationPipeline, 2000);
-  setInterval(loadSplatInputs, 2000);
+  setInterval(loadPhotometricState, 2000);
   try {
     const gateway = await api('/api/gateway');
     if (gateway.running) {

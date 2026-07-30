@@ -24,7 +24,9 @@ const {
   loadLatestSession: loadLatestCharucoSession,
   markSessionArmed: markCharucoSessionArmed,
   markSessionArmFailed: markCharucoSessionArmFailed,
+  markSessionSolved: markCharucoSessionSolved,
   recordPose: recordCharucoPose,
+  resumeSession: resumeCharucoSession,
   validateCharucoConfig
 } = require('./lib/charuco-calibration');
 
@@ -47,7 +49,7 @@ const DEFAULTS = {
   iso: 100, exposureMs: 8, frameRate: 30, duration: 5, cameraFacing: 'rear', captureKind: 'yuv-jpeg', jpegQuality: 90,
   frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, intervalMode: 'auto', syncSamples: 30,
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
-  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000,
+  pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000, photometricAutoIntervalMs: 2000,
   colorProcessing: cloneColorProcessing(DEFAULT_COLOR_PROCESSING), charuco: { ...DEFAULT_CHARUCO }
 };
 let config = loadConfig();
@@ -63,7 +65,20 @@ const execFileAsync = promisify(execFile);
 const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
 const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
 const CALIBRATION_SCRIPT = path.join(ROOT, 'scripts', 'charuco_calibrate.py');
+const PHOTOMETRIC_SCRIPT = path.join(ROOT, 'scripts', 'photometric_calibrate.py');
 let calibrationJob = { state: 'idle', mode: null, phase: 'Ready', result: null, failure: null };
+let photometricJob = { state: 'idle', phase: 'Ready', result: null, failure: null };
+let photometricAutoCapture = {
+  active: false,
+  intervalMs: Number(config.photometricAutoIntervalMs || 2000),
+  timer: null,
+  sessionId: null,
+  status: 'idle',
+  nextCaptureAt: null,
+  lastCapturedAt: null,
+  captureCount: 0,
+  failure: null
+};
 let charucoAutoCapture = {
   active: false,
   intervalMs: Number(config.charucoAutoIntervalMs || 2000),
@@ -313,7 +328,7 @@ function splatCalibrationSummary(sessionId) {
   return { session, summary, summaryPath };
 }
 
-function splatInputSessions() {
+function splatInputSessions(selectedSessionName = null) {
   const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
   const framesRoot = path.join(outputRoot, 'frames');
   if (!fs.existsSync(framesRoot)) return { defaultSession: null, sessions: [] };
@@ -335,31 +350,24 @@ function splatInputSessions() {
   const sessions = fs.readdirSync(framesRoot, { withFileTypes: true }).filter(entry =>
     entry.isDirectory()
     && !calibrationFrameSessions.has(entry.name)
-    && !/^(charuco|apriltag)-.+-(pose|sample)-\d+/i.test(entry.name)
+    && !/^(charuco|apriltag|colorchecker)-.+-(pose|sample)-\d+/i.test(entry.name)
   ).flatMap(entry => {
     const sessionDir = path.resolve(framesRoot, entry.name);
     const manifestPath = path.join(sessionDir, 'frame-manifest.json');
     if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return [];
     try {
       const manifest = readJsonFile(manifestPath);
-      const frames = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).flatMap((frame, index) => {
+      const frameCount = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).reduce((count, frame) => {
         const frameDir = path.resolve(sessionDir, frame.folder || '');
-        if (!frame.folder || !isWithin(sessionDir, frameDir) || !fs.existsSync(frameDir)) return [];
-        return [{
-          index: frame.index ?? index,
-          folder: frame.folder,
-          groupedLeaderNs: frame.groupedLeaderNs ?? null,
-          cameraCount: Array.isArray(frame.files) ? frame.files.filter(file => !file.dropped && !file.transferFailed).length : 0
-        }];
-      });
-      if (!frames.length) return [];
+        return count + (frame.folder && isWithin(sessionDir, frameDir) && fs.existsSync(frameDir) ? 1 : 0);
+      }, 0);
+      if (!frameCount) return [];
       const stat = fs.statSync(manifestPath);
       return [{
         session: entry.name,
         createdAt: manifest.createdAt || stat.mtime.toISOString(),
         modifiedAt: stat.mtime.toISOString(),
-        frameCount: frames.length,
-        frames
+        frameCount
       }];
     } catch {
       return [];
@@ -371,11 +379,35 @@ function splatInputSessions() {
     const pointed = path.basename(path.resolve(fs.readFileSync(pointer, 'utf8').trim()));
     if (sessions.some(session => session.session === pointed)) defaultSession = pointed;
   }
-  return { defaultSession, sessions };
+  const requestedSession = String(selectedSessionName || '').trim();
+  const selectedSession = sessions.some(session => session.session === requestedSession) ? requestedSession : defaultSession;
+  let selectedFrames = [];
+  const selectedManifestPath = selectedSession ? path.join(framesRoot, selectedSession, 'frame-manifest.json') : null;
+  if (selectedManifestPath && fs.existsSync(selectedManifestPath)) {
+    const selectedManifest = readJsonFile(selectedManifestPath);
+    const selectedSessionDir = path.dirname(selectedManifestPath);
+    selectedFrames = (Array.isArray(selectedManifest.frames) ? selectedManifest.frames : selectedManifest.frames ? [selectedManifest.frames] : []).flatMap((frame, index) => {
+      const frameDir = path.resolve(selectedSessionDir, frame.folder || '');
+      if (!frame.folder || !isWithin(selectedSessionDir, frameDir) || !fs.existsSync(frameDir)) return [];
+      return [{
+        index: frame.index ?? index,
+        folder: frame.folder,
+        groupedLeaderNs: frame.groupedLeaderNs ?? null,
+        cameraCount: Array.isArray(frame.files) ? frame.files.filter(file => !file.dropped && !file.transferFailed).length : 0
+      }];
+    });
+  }
+  return {
+    defaultSession,
+    selectedSession,
+    sessions: sessions.map(session => session.session === selectedSession
+      ? { ...session, frames: selectedFrames }
+      : session)
+  };
 }
 
 function resolveSplatInput(sessionName, frameFolder) {
-  const available = splatInputSessions();
+  const available = splatInputSessions(sessionName);
   const session = available.sessions.find(item => item.session === sessionName);
   if (!session) throw new Error('Select a transferred capture session for Splat Gen');
   if (frameFolder && !session.frames.some(frame => frame.folder === frameFolder)) {
@@ -394,20 +426,28 @@ function runWorkflow(mode, value = {}) {
     const calibration = splatCalibrationSummary(value.calibrationSessionId);
     overrides.calibrationSummary = calibration.summaryPath;
   }
+  if ((mode === 'compute' || mode === 'full') && value.usePhotometricProfile) {
+    const photometric = photometricProfileById(value.photometricProfileId);
+    if (photometric.profile.status !== 'ready') throw new Error('The selected ColorChecker profile must be READY for every camera');
+    overrides.photometricProfile = photometric.profilePath;
+  }
   if (mode === 'compute') {
     const input = resolveSplatInput(value.frameSession, value.frameFolder);
     overrides.frameSession = input.sessionPath;
     overrides.frameFolder = input.frameFolder;
   }
-  if (mode === 'capture-transfer') overrides.frameCount = 1;
+  if (mode === 'capture-transfer' && value.singleFrame) overrides.frameCount = 1;
   job = createJob(mode);
-  if (mode === 'capture-transfer') {
+  if (mode === 'capture-transfer' && value.singleFrame) {
     job.captureDurationSec = 1 / Number(config?.frameRate || 30);
     job.sequenceExpected = selectedPhones(config).length;
   }
   job.calibration = overrides.calibrationSummary
     ? { mode: 'calibrated', sessionId: value.calibrationSessionId, summaryPath: overrides.calibrationSummary }
     : { mode: 'estimated' };
+  job.photometric = overrides.photometricProfile
+    ? { mode: 'colorchecker', profileId: value.photometricProfileId, profilePath: overrides.photometricProfile }
+    : { mode: 'camera-output' };
   captureService.run(mode, overrides).then(() => {
     if (job.state !== 'running') return;
     setJobStage('complete', job.phase === 'Initializing workflow' ? 'Complete' : job.phase, 100);
@@ -424,6 +464,13 @@ function charucoState() {
     configured: { ...config.charuco },
     session: loadLatestCharucoSession(ROOT, config.outputRoot),
     phones: selectedPhones(config).map(({ id, name, ip, serial }) => ({ id, name, ip, serial })),
+    resumableSessions: calibrationSessions().filter(session => session.status === 'captured').map(session => ({
+      id: session.id,
+      poseCount: session.poseCount,
+      createdAt: session.createdAt,
+      needsResolve: session.needsResolve,
+      summaryStatus: session.summary?.status || null
+    })),
     autoCapture: {
       active: charucoAutoCapture.active,
       intervalMs: charucoAutoCapture.intervalMs,
@@ -540,6 +587,51 @@ function startCharucoCaptureSession(value = {}) {
   return charucoState();
 }
 
+function resumeCharucoCaptureSession(value = {}) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const latest = loadLatestCharucoSession(ROOT, config.outputRoot);
+  if (['arming', 'arm_failed', 'collecting'].includes(latest?.status)) {
+    throw new Error(`Finish or cancel the active ChArUco session ${latest.id} first`);
+  }
+  const phones = selectedPhones(config);
+  if (phones.length < 2) throw new Error('Select at least two phones for ChArUco capture');
+  const selected = calibrationSessionById(value.sessionId);
+  const autoIntervalMs = validateCharucoAutoInterval(value.autoCaptureIntervalMs);
+  const charuco = validateCharucoConfig({ ...selected.board, framesPerPose: 1 });
+  saveConfig({ charuco, charucoAutoIntervalMs: autoIntervalMs });
+  const session = resumeCharucoSession(ROOT, config.outputRoot, selected.id, phones);
+  clearCharucoAutoTimer();
+  Object.assign(charucoAutoCapture, {
+    active: true,
+    intervalMs: autoIntervalMs,
+    sessionId: session.id,
+    status: 'arming',
+    nextCaptureAt: null,
+    lastCapturedAt: null,
+    captureCount: 0,
+    failure: null
+  });
+  job = createJob('calibration-arm');
+  Object.assign(job, { phase: 'Reopening calibration session', calibrationSessionId: session.id });
+  addLog(`ChArUco session ${session.id} reopened at pose ${session.poses.length + 1}`);
+  captureService.run('calibration-arm').then(() => {
+    const armed = markCharucoSessionArmed(ROOT, config.outputRoot);
+    setJobStage('complete', 'Calibration extension ready; previews remain active', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: armed });
+    if (charucoAutoCapture.active && charucoAutoCapture.sessionId === armed.id) {
+      scheduleCharucoAutoCapture(charucoAutoCapture.intervalMs);
+    }
+  }).catch(error => {
+    markCharucoSessionArmFailed(ROOT, config.outputRoot, error.message);
+    stopCharucoAutoCapture('failed');
+    charucoAutoCapture.failure = error.message;
+    job.workflow = job.workflow.map(item => item.status === 'running' ? { ...item, status: 'failed' } : item);
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'Calibration session reopen failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return charucoState();
+}
+
 function captureCharucoPose(automatic = false) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const session = loadLatestCharucoSession(ROOT, config.outputRoot);
@@ -605,11 +697,12 @@ function finishCharucoCaptureSession() {
   if (job.state === 'running' || captureService.running) throw new Error('Wait for the active capture to finish');
   const session = loadLatestCharucoSession(ROOT, config.outputRoot);
   if (!session || session.status !== 'collecting') throw new Error('No active ChArUco capture session');
-  if (!session.poses.length) throw new Error('Capture at least one ChArUco pose before finishing the session');
+  const pendingPoses = session.poses.filter(pose => !pose.manifestPath || !fs.existsSync(pose.manifestPath));
+  if (!pendingPoses.length) throw new Error('Capture at least one new ChArUco pose before finishing the session');
   job = createJob('calibration-transfer');
   Object.assign(job, { phase: 'Transferring calibration session', calibrationSessionId: session.id });
-  addLog(`Transferring ${session.poses.length} ChArUco poses in one batch`);
-  captureService.run('calibration-transfer', { captureSessions: session.poses.map(pose => pose.frameDirectory) }).then(result => {
+  addLog(`Transferring ${pendingPoses.length} new ChArUco poses; ${session.poses.length - pendingPoses.length} existing poses retained`);
+  captureService.run('calibration-transfer', { captureSessions: pendingPoses.map(pose => pose.frameDirectory) }).then(result => {
     const completed = completeCharucoSession(ROOT, config.outputRoot, result.transfers);
     setJobStage('complete', 'Calibration session transferred', 100);
     Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0, calibrationSession: completed, calibrationTransfers: result.transfers });
@@ -633,6 +726,215 @@ async function cancelCharucoCaptureSession() {
 
 function readJsonFile(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+}
+
+function quickRecalibrationResults(sessionDirectory) {
+  const calibrationDirectory = path.join(sessionDirectory, 'analysis', 'calibration');
+  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration');
+  const extrinsicsPath = path.join(calibrationDirectory, 'extrinsics.json');
+  let activeByCamera = {};
+  try {
+    const extrinsics = readJsonFile(extrinsicsPath);
+    activeByCamera = Object.fromEntries(Object.entries(extrinsics.cameras || {}).flatMap(([cameraId, camera]) =>
+      camera.recalibration?.resultFile ? [[cameraId, camera.recalibration.resultFile]] : []
+    ));
+  } catch {}
+  if (!fs.existsSync(resultsDirectory)) return [];
+  return fs.readdirSync(resultsDirectory, { withFileTypes: true }).filter(entry =>
+    entry.isFile() && entry.name.toLowerCase().endsWith('.json')
+  ).flatMap(entry => {
+    const resultPath = path.join(resultsDirectory, entry.name);
+    try {
+      const result = readJsonFile(resultPath);
+      if (!result.cameraId || !Array.isArray(result.matrix4x4)) return [];
+      return [{
+        fileName: entry.name,
+        createdAt: result.createdAt,
+        cameraId: result.cameraId,
+        status: result.status,
+        usedTagIds: result.usedTagIds || [],
+        rejectedTags: result.rejectedTags || [],
+        inlierCornerCount: result.inlierCornerCount ?? null,
+        totalCornerCount: result.totalCornerCount ?? null,
+        rmsReprojectionErrorPx: result.rmsReprojectionErrorPx ?? null,
+        positionDeltaM: result.positionDeltaM ?? null,
+        rotationDeltaDeg: result.rotationDeltaDeg ?? null,
+        readyStationaryCameraCount: result.arrayValidation?.readyStationaryCameraCount ?? 0,
+        stationaryCameraCount: result.arrayValidation?.stationaryCameraCount ?? 0,
+        active: activeByCamera[result.cameraId] === entry.name,
+        outputPath: resultPath
+      }];
+    } catch { return []; }
+  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function fullArrayRecalibrationResults(sessionDirectory) {
+  const calibrationDirectory = path.join(sessionDirectory, 'analysis', 'calibration');
+  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'full-array');
+  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
+  let activeResultId = null;
+  try { activeResultId = readJsonFile(summaryPath).activeFullArrayRecalibration?.resultId || null; } catch {}
+  if (!fs.existsSync(resultsDirectory)) return [];
+  return fs.readdirSync(resultsDirectory, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const resultPath = path.join(resultsDirectory, entry.name, 'result.json');
+    if (!fs.existsSync(resultPath)) return [];
+    try {
+      const result = readJsonFile(resultPath);
+      return [{
+        id: result.id || entry.name,
+        createdAt: result.createdAt,
+        status: result.status,
+        cameraCount: result.cameraCount,
+        readyCameraCount: result.readyCameraCount,
+        cameras: Object.fromEntries(Object.entries(result.cameras || {}).map(([cameraId, camera]) => [cameraId, {
+          status: camera.status,
+          failure: camera.failure || null,
+          detectedTagIds: camera.detectedTagIds || [],
+          usedTagIds: camera.usedTagIds || [],
+          rejectedTags: camera.rejectedTags || [],
+          rmsReprojectionErrorPx: camera.rmsReprojectionErrorPx ?? null,
+          positionDeltaM: camera.positionDeltaM ?? null,
+          rotationDeltaDeg: camera.rotationDeltaDeg ?? null
+        }])),
+        active: activeResultId === (result.id || entry.name),
+        outputPath: resultPath
+      }];
+    } catch { return []; }
+  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function promoteQuickRecalibration(value = {}) {
+  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) {
+    throw new Error('Wait for the active workflow before changing the calibration profile');
+  }
+  const session = calibrationSessionById(value.sessionId);
+  const calibrationDirectory = path.join(session.directory, 'analysis', 'calibration');
+  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration');
+  const resultFile = path.basename(String(value.resultFile || ''));
+  const resultPath = path.resolve(resultsDirectory, resultFile);
+  if (!resultFile || !isWithin(resultsDirectory, resultPath) || !fs.existsSync(resultPath)) {
+    throw new Error('Select a saved quick recalibration result');
+  }
+  const result = readJsonFile(resultPath);
+  if (result.sessionId !== session.id) throw new Error('The recalibration result belongs to a different profile');
+  if (result.status !== 'ready') throw new Error('Only a READY recalibration result can replace an active pose');
+  if (result.coordinateFrame !== 'apriltag:0' || result.poseConvention !== 'cameraFromReferenceTag') {
+    throw new Error('The recalibrated pose is not expressed in the AprilTag 0 coordinate frame');
+  }
+  const matrix = result.matrix4x4;
+  if (!Array.isArray(matrix) || matrix.length !== 4 || matrix.some(row => !Array.isArray(row) || row.length !== 4 || row.some(value => !Number.isFinite(value)))) {
+    throw new Error('The recalibration result does not contain a valid 4x4 pose');
+  }
+  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
+  if (!fs.existsSync(summaryPath)) throw new Error('The base calibration summary is unavailable');
+  const summary = readJsonFile(summaryPath);
+  const extrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
+  if (!isWithin(calibrationDirectory, extrinsicsPath) || !fs.existsSync(extrinsicsPath)) {
+    throw new Error('The base extrinsics file is unavailable');
+  }
+  const extrinsics = readJsonFile(extrinsicsPath);
+  const previous = extrinsics.cameras?.[result.cameraId];
+  if (!previous?.solved) throw new Error(`No active extrinsic pose exists for ${result.cameraId}`);
+
+  const promotedAt = new Date().toISOString();
+  const stamp = promotedAt.replace(/[-:.]/g, '').replace('Z', 'Z');
+  const historyDirectory = path.join(resultsDirectory, 'history');
+  fs.mkdirSync(historyDirectory, { recursive: true });
+  const extrinsicsBackup = path.join(historyDirectory, `${stamp}-extrinsics-before-${result.cameraId}.json`);
+  const summaryBackup = path.join(historyDirectory, `${stamp}-summary-before-${result.cameraId}.json`);
+  fs.copyFileSync(extrinsicsPath, extrinsicsBackup);
+  fs.copyFileSync(summaryPath, summaryBackup);
+
+  const promotion = {
+    promotedAt,
+    resultFile,
+    resultCreatedAt: result.createdAt,
+    status: result.status,
+    rmsReprojectionErrorPx: result.rmsReprojectionErrorPx,
+    positionDeltaM: result.positionDeltaM,
+    rotationDeltaDeg: result.rotationDeltaDeg,
+    usedTagIds: result.usedTagIds || [],
+    backupPath: extrinsicsBackup,
+    summaryBackupPath: summaryBackup
+  };
+  extrinsics.cameras[result.cameraId] = {
+    ...previous,
+    solved: true,
+    status: 'ready',
+    matrix4x4: result.matrix4x4,
+    rotation3x3: result.rotation3x3,
+    translationM: result.translationM,
+    poseSource: 'quick-recalibration',
+    recalibration: promotion
+  };
+  extrinsics.updatedAt = promotedAt;
+  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { cameraId: result.cameraId, ...promotion }];
+  summary.updatedAt = promotedAt;
+  summary.activePoseUpdates = { ...(summary.activePoseUpdates || {}), [result.cameraId]: promotion };
+  fs.writeFileSync(extrinsicsPath, JSON.stringify(extrinsics, null, 2), 'utf8');
+  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
+  addLog(`${result.cameraId} quick recalibration promoted to the active Splat calibration profile`);
+  return { ok: true, sessionId: session.id, cameraId: result.cameraId, promotion, extrinsicsPath };
+}
+
+function promoteFullArrayRecalibration(value = {}) {
+  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) {
+    throw new Error('Wait for the active workflow before changing the calibration profile');
+  }
+  const session = calibrationSessionById(value.sessionId);
+  const calibrationDirectory = path.join(session.directory, 'analysis', 'calibration');
+  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'full-array');
+  const resultId = path.basename(String(value.resultId || ''));
+  const resultPath = path.resolve(resultsDirectory, resultId, 'result.json');
+  if (!resultId || !isWithin(resultsDirectory, resultPath) || !fs.existsSync(resultPath)) {
+    throw new Error('Select a saved full-array recalibration result');
+  }
+  const result = readJsonFile(resultPath);
+  if (result.sessionId !== session.id) throw new Error('The recalibration result belongs to a different profile');
+  if (result.status !== 'ready') throw new Error('All cameras must be READY before activating a full-array recalibration');
+  if (result.coordinateFrame !== 'apriltag:0' || result.poseConvention !== 'cameraFromReferenceTag') {
+    throw new Error('The recalibrated poses are not expressed in the AprilTag 0 coordinate frame');
+  }
+  const cameraIds = session.cameras.map(camera => camera.id);
+  for (const cameraId of cameraIds) {
+    const camera = result.cameras?.[cameraId];
+    const matrix = camera?.matrix4x4;
+    if (camera?.status !== 'ready' || !Array.isArray(matrix) || matrix.length !== 4 || matrix.some(row => !Array.isArray(row) || row.length !== 4 || row.some(value => !Number.isFinite(value)))) {
+      throw new Error(`${cameraId} does not contain a READY 4x4 pose`);
+    }
+  }
+  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
+  const summary = readJsonFile(summaryPath);
+  const extrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
+  if (!isWithin(calibrationDirectory, extrinsicsPath) || !fs.existsSync(extrinsicsPath)) throw new Error('The base extrinsics file is unavailable');
+  const extrinsics = readJsonFile(extrinsicsPath);
+  const promotedAt = new Date().toISOString();
+  const stamp = promotedAt.replace(/[-:.]/g, '');
+  const historyDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'history');
+  fs.mkdirSync(historyDirectory, { recursive: true });
+  const extrinsicsBackup = path.join(historyDirectory, `${stamp}-extrinsics-before-full-array.json`);
+  const summaryBackup = path.join(historyDirectory, `${stamp}-summary-before-full-array.json`);
+  fs.copyFileSync(extrinsicsPath, extrinsicsBackup);
+  fs.copyFileSync(summaryPath, summaryBackup);
+  const promotion = { promotedAt, resultId, resultPath, resultCreatedAt: result.createdAt, backupPath: extrinsicsBackup, summaryBackupPath: summaryBackup };
+  for (const cameraId of cameraIds) {
+    const candidate = result.cameras[cameraId];
+    extrinsics.cameras[cameraId] = {
+      ...(extrinsics.cameras[cameraId] || {}), solved: true, status: 'ready',
+      matrix4x4: candidate.matrix4x4, rotation3x3: candidate.rotation3x3, translationM: candidate.translationM,
+      poseSource: 'full-array-recalibration',
+      recalibration: { ...promotion, rmsReprojectionErrorPx: candidate.rmsReprojectionErrorPx, usedTagIds: candidate.usedTagIds || [] }
+    };
+  }
+  extrinsics.updatedAt = promotedAt;
+  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { type: 'full-array', cameraIds, ...promotion }];
+  summary.updatedAt = promotedAt;
+  summary.activeFullArrayRecalibration = promotion;
+  summary.activePoseUpdates = Object.fromEntries(cameraIds.map(cameraId => [cameraId, extrinsics.cameras[cameraId].recalibration]));
+  fs.writeFileSync(extrinsicsPath, JSON.stringify(extrinsics, null, 2), 'utf8');
+  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
+  addLog(`Full-array recalibration ${resultId} promoted for ${cameraIds.length} cameras`);
+  return { ok: true, sessionId: session.id, resultId, cameraIds, promotion, extrinsicsPath };
 }
 
 function calibrationSessionRoot() {
@@ -660,7 +962,11 @@ function calibrationSessions() {
         transferredPoses,
         cameras: session.cameras || [],
         board: session.board || {},
-        summary
+        summary,
+        needsResolve: session.needsResolve === true,
+        solvedPoseCount: session.solvedPoseCount ?? null,
+        recalibrations: quickRecalibrationResults(path.join(root, entry.name)),
+        fullArrayRecalibrations: fullArrayRecalibrationResults(path.join(root, entry.name))
       }];
     } catch { return []; }
   }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
@@ -678,10 +984,391 @@ function calibrationState() {
   return { sessions: calibrationSessions(), job: calibrationJob };
 }
 
+function photometricRoot() {
+  return path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'photometric');
+}
+
+function photometricCaptureRoot() {
+  return path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'colorchecker-captures');
+}
+
+function writePhotometricCaptureSession(session) {
+  fs.mkdirSync(session.directory, { recursive: true });
+  fs.writeFileSync(path.join(session.directory, 'session.json'), JSON.stringify(session, null, 2), 'utf8');
+}
+
+function photometricCaptureSessions() {
+  const root = photometricCaptureRoot();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const sessionPath = path.resolve(root, entry.name, 'session.json');
+    if (!isWithin(root, sessionPath) || !fs.existsSync(sessionPath)) return [];
+    try { return [readJsonFile(sessionPath)]; }
+    catch { return []; }
+  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function photometricCaptureSessionById(sessionId) {
+  const session = photometricCaptureSessions().find(item => item.id === sessionId);
+  if (!session) return null;
+  const directory = path.resolve(photometricCaptureRoot(), session.id);
+  if (!isWithin(photometricCaptureRoot(), directory)) throw new Error('Invalid ColorChecker capture session');
+  return { ...session, directory };
+}
+
+function loadLatestPhotometricCaptureSession() {
+  const pointer = path.join(photometricCaptureRoot(), 'latest-session.txt');
+  if (!fs.existsSync(pointer)) return null;
+  const directory = path.resolve(fs.readFileSync(pointer, 'utf8').trim());
+  if (!isWithin(photometricCaptureRoot(), directory)) return null;
+  const sessionPath = path.join(directory, 'session.json');
+  try { return fs.existsSync(sessionPath) ? readJsonFile(sessionPath) : null; }
+  catch { return null; }
+}
+
+function validatePhotometricInterval(value) {
+  const intervalMs = Number(value ?? config.photometricAutoIntervalMs ?? 2000);
+  if (!Number.isFinite(intervalMs) || intervalMs < 500 || intervalMs > 60000) {
+    throw new Error('Automatic ColorChecker interval must be between 0.5 and 60 seconds');
+  }
+  return Math.round(intervalMs);
+}
+
+function clearPhotometricAutoTimer() {
+  if (photometricAutoCapture.timer) clearTimeout(photometricAutoCapture.timer);
+  photometricAutoCapture.timer = null;
+  photometricAutoCapture.nextCaptureAt = null;
+}
+
+function stopPhotometricAutoCapture(status = 'paused') {
+  clearPhotometricAutoTimer();
+  photometricAutoCapture.active = false;
+  photometricAutoCapture.status = status;
+}
+
+function schedulePhotometricAutoCapture(delayMs = photometricAutoCapture.intervalMs) {
+  clearPhotometricAutoTimer();
+  if (!photometricAutoCapture.active) return;
+  const session = loadLatestPhotometricCaptureSession();
+  if (!session || session.id !== photometricAutoCapture.sessionId || session.status !== 'collecting') {
+    stopPhotometricAutoCapture('stopped');
+    return;
+  }
+  photometricAutoCapture.status = 'waiting';
+  photometricAutoCapture.nextCaptureAt = new Date(Date.now() + delayMs).toISOString();
+  photometricAutoCapture.timer = setTimeout(() => {
+    photometricAutoCapture.timer = null;
+    photometricAutoCapture.nextCaptureAt = null;
+    if (!photometricAutoCapture.active) return;
+    try { capturePhotometricSample(true); }
+    catch (error) {
+      stopPhotometricAutoCapture('failed');
+      photometricAutoCapture.failure = error.message;
+      addLog(`Automatic ColorChecker capture stopped: ${error.message}`);
+    }
+  }, delayMs);
+}
+
+function startPhotometricCaptureSession(value = {}) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const current = loadLatestPhotometricCaptureSession();
+  if (current && ['arming', 'collecting'].includes(current.status)) throw new Error(`Finish or cancel the active ColorChecker session ${current.id} first`);
+  const phones = selectedPhones(config);
+  if (!phones.length) throw new Error('Select at least one phone for ColorChecker capture');
+  const intervalMs = validatePhotometricInterval(value.intervalMs);
+  saveConfig({ photometricAutoIntervalMs: intervalMs });
+  const id = `colorchecker-${new Date().toISOString().replace(/[-:.]/g, '')}`;
+  const directory = path.join(photometricCaptureRoot(), id);
+  const session = {
+    schemaVersion: 1, id, type: 'colorchecker-capture', status: 'arming',
+    createdAt: new Date().toISOString(), completedAt: null, directory,
+    intervalMs, cameras: phones.map(({ id: cameraId, name, serial, ip }) => ({ id: cameraId, name, serial, ip })), samples: []
+  };
+  writePhotometricCaptureSession(session);
+  fs.mkdirSync(photometricCaptureRoot(), { recursive: true });
+  fs.writeFileSync(path.join(photometricCaptureRoot(), 'latest-session.txt'), directory, 'utf8');
+  clearPhotometricAutoTimer();
+  Object.assign(photometricAutoCapture, { active: true, intervalMs, sessionId: id, status: 'arming', nextCaptureAt: null, lastCapturedAt: null, captureCount: 0, failure: null });
+  job = createJob('photometric-arm');
+  Object.assign(job, { phase: 'Preparing ColorChecker session', photometricSessionId: id });
+  addLog(`ColorChecker session ${id} created; previews remain active between samples`);
+  captureService.run('photometric-arm').then(() => {
+    const armed = loadLatestPhotometricCaptureSession();
+    armed.status = 'collecting';
+    armed.armedAt = new Date().toISOString();
+    writePhotometricCaptureSession(armed);
+    setJobStage('complete', 'ColorChecker capture ready', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0 });
+    if (photometricAutoCapture.active && photometricAutoCapture.sessionId === armed.id) schedulePhotometricAutoCapture(intervalMs);
+  }).catch(error => {
+    const failed = loadLatestPhotometricCaptureSession();
+    if (failed?.id === id) { failed.status = 'arm_failed'; failed.failure = error.message; writePhotometricCaptureSession(failed); }
+    stopPhotometricAutoCapture('failed');
+    photometricAutoCapture.failure = error.message;
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'ColorChecker array preparation failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return photometricState();
+}
+
+function resumePhotometricCaptureSession(value = {}) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const current = loadLatestPhotometricCaptureSession();
+  if (current && ['arming', 'arm_failed', 'collecting'].includes(current.status)) {
+    throw new Error(`Finish or cancel the active ColorChecker session ${current.id} first`);
+  }
+  const selected = photometricCaptureSessionById(value.sessionId);
+  if (!selected || selected.status !== 'captured') throw new Error('Select a transferred ColorChecker session to extend');
+  const phones = selectedPhones(config);
+  const sessionIds = (selected.cameras || []).map(camera => camera.id).sort();
+  const activeIds = phones.map(phone => phone.id).sort();
+  if (sessionIds.length !== activeIds.length || sessionIds.some((id, index) => id !== activeIds[index])) {
+    throw new Error('Select the same phones used by the original ColorChecker session');
+  }
+  const intervalMs = validatePhotometricInterval(value.intervalMs ?? selected.intervalMs);
+  const session = {
+    ...selected,
+    status: 'arming',
+    completedAt: null,
+    intervalMs,
+    needsResolve: true,
+    cameras: phones.map(({ id, name, serial, ip }) => ({ id, name, serial, ip })),
+    reopenHistory: [...(selected.reopenHistory || []), { reopenedAt: new Date().toISOString(), previousSampleCount: selected.samples.length }]
+  };
+  writePhotometricCaptureSession(session);
+  fs.writeFileSync(path.join(photometricCaptureRoot(), 'latest-session.txt'), session.directory, 'utf8');
+  saveConfig({ photometricAutoIntervalMs: intervalMs });
+  clearPhotometricAutoTimer();
+  Object.assign(photometricAutoCapture, {
+    active: true, intervalMs, sessionId: session.id, status: 'arming', nextCaptureAt: null,
+    lastCapturedAt: null, captureCount: 0, failure: null
+  });
+  job = createJob('photometric-arm');
+  Object.assign(job, { phase: 'Reopening ColorChecker session', photometricSessionId: session.id });
+  addLog(`ColorChecker session ${session.id} reopened at sample ${session.samples.length + 1}`);
+  captureService.run('photometric-arm').then(() => {
+    const armed = loadLatestPhotometricCaptureSession();
+    armed.status = 'collecting';
+    armed.armedAt = new Date().toISOString();
+    writePhotometricCaptureSession(armed);
+    setJobStage('complete', 'ColorChecker extension ready; previews remain active', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0 });
+    if (photometricAutoCapture.active && photometricAutoCapture.sessionId === armed.id) schedulePhotometricAutoCapture(intervalMs);
+  }).catch(error => {
+    const failed = loadLatestPhotometricCaptureSession();
+    if (failed?.id === session.id) { failed.status = 'arm_failed'; failed.failure = error.message; writePhotometricCaptureSession(failed); }
+    stopPhotometricAutoCapture('failed');
+    photometricAutoCapture.failure = error.message;
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'ColorChecker session reopen failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return photometricState();
+}
+
+function capturePhotometricSample(automatic = false) {
+  if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const session = loadLatestPhotometricCaptureSession();
+  if (!session || session.status !== 'collecting') throw new Error('Start an active ColorChecker session first');
+  const sessionIds = session.cameras.map(camera => camera.id).sort();
+  const activeIds = selectedPhones(config).map(phone => phone.id).sort();
+  if (sessionIds.length !== activeIds.length || sessionIds.some((id, index) => id !== activeIds[index])) {
+    throw new Error('Selected phones changed after the ColorChecker session started');
+  }
+  const sampleIndex = session.samples.length + 1;
+  job = createJob('photometric');
+  Object.assign(job, { phase: `Capturing ColorChecker sample ${sampleIndex}`, photometricSessionId: session.id, sequenceExpected: session.cameras.length });
+  const overrides = {
+    frameCount: 1, alignBeforeCapture: false, captureDelayMs: 500, restorePreviewAfterCapture: true,
+    sessionPrefix: `${session.id}-sample-${String(sampleIndex).padStart(3, '0')}`
+  };
+  if (automatic) photometricAutoCapture.status = 'capturing';
+  captureService.run('photometric', overrides).then(result => {
+    const updated = loadLatestPhotometricCaptureSession();
+    updated.samples.push({
+      index: sampleIndex, capturedAt: new Date().toISOString(), status: 'saved_on_phones',
+      frameDirectory: result.sessionMetadata?.sessionDir || null,
+      frameSessionId: result.sessionMetadata?.id || null,
+      imageCount: result.metrics?.savedFrames ?? session.cameras.length,
+      manifestPath: null
+    });
+    writePhotometricCaptureSession(updated);
+    setJobStage('complete', `ColorChecker sample ${sampleIndex} captured`, 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0 });
+    photometricAutoCapture.captureCount += 1;
+    photometricAutoCapture.lastCapturedAt = new Date().toISOString();
+    if (automatic && photometricAutoCapture.active) schedulePhotometricAutoCapture(photometricAutoCapture.intervalMs);
+    else if (!photometricAutoCapture.active) photometricAutoCapture.status = 'paused';
+  }).catch(error => {
+    stopPhotometricAutoCapture('failed');
+    photometricAutoCapture.failure = error.message;
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'ColorChecker sample capture failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return job;
+}
+
+function resumePhotometricAutoCapture(value = {}) {
+  const session = loadLatestPhotometricCaptureSession();
+  if (!session || session.status !== 'collecting') throw new Error('Start an active ColorChecker session first');
+  const intervalMs = validatePhotometricInterval(value.intervalMs ?? session.intervalMs);
+  Object.assign(photometricAutoCapture, { active: true, intervalMs, sessionId: session.id, status: 'waiting', failure: null });
+  schedulePhotometricAutoCapture(intervalMs);
+  return photometricState();
+}
+
+function pausePhotometricAutoCapture() {
+  stopPhotometricAutoCapture('paused');
+  return photometricState();
+}
+
+function finishPhotometricCaptureSession() {
+  stopPhotometricAutoCapture('stopped');
+  if (job.state === 'running' || captureService.running) throw new Error('Wait for the active sample to finish');
+  const session = loadLatestPhotometricCaptureSession();
+  if (!session || session.status !== 'collecting') throw new Error('No active ColorChecker capture session');
+  const pendingSamples = session.samples.filter(sample => !sample.manifestPath || !fs.existsSync(sample.manifestPath));
+  if (!pendingSamples.length) throw new Error('Capture at least one new ColorChecker sample before finishing');
+  job = createJob('photometric-transfer');
+  Object.assign(job, { phase: 'Transferring ColorChecker samples', photometricSessionId: session.id });
+  addLog(`Transferring ${pendingSamples.length} new ColorChecker samples; ${session.samples.length - pendingSamples.length} existing samples retained`);
+  captureService.run('photometric-transfer', { captureSessions: pendingSamples.map(sample => sample.frameDirectory) }).then(result => {
+    const completed = loadLatestPhotometricCaptureSession();
+    completed.status = 'captured';
+    completed.completedAt = new Date().toISOString();
+    let transferIndex = 0;
+    completed.samples = completed.samples.map(sample => {
+      if (sample.manifestPath && fs.existsSync(sample.manifestPath)) return sample;
+      const transfer = result.transfers[transferIndex++];
+      return {
+        ...sample, status: 'transferred', manifestPath: transfer?.manifestPath || null,
+        frameDirectory: transfer?.sessionDir || sample.frameDirectory,
+        transferFailedCount: Number(transfer?.transferFailures || 0)
+      };
+    });
+    writePhotometricCaptureSession(completed);
+    setJobStage('complete', 'ColorChecker session transferred', 100);
+    Object.assign(job, { state: 'complete', completedAt: new Date().toISOString(), exitCode: 0 });
+  }).catch(error => {
+    addLog(error.message);
+    Object.assign(job, { state: 'failed', phase: 'ColorChecker transfer failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
+  });
+  return job;
+}
+
+async function cancelPhotometricCaptureSession() {
+  stopPhotometricAutoCapture('cancelled');
+  if (job.state === 'running' || captureService.running) throw new Error('Wait for the active sample before cancelling');
+  const session = loadLatestPhotometricCaptureSession();
+  if (!session || !['arming', 'arm_failed', 'collecting'].includes(session.status)) throw new Error('No active ColorChecker capture session');
+  session.status = 'cancelled';
+  session.cancelledAt = new Date().toISOString();
+  writePhotometricCaptureSession(session);
+  try { await captureService.run('calibration-disarm'); } catch (error) { addLog(`Preview restore warning: ${error.message}`); }
+  return photometricState();
+}
+
+function photometricProfiles() {
+  const root = photometricRoot();
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
+    const profilePath = path.resolve(root, entry.name, 'profile.json');
+    if (!isWithin(root, profilePath) || !fs.existsSync(profilePath)) return [];
+    try {
+      const profile = readJsonFile(profilePath);
+      const supported = Number(profile.schemaVersion || 0) >= 2;
+      return [{
+        id: entry.name,
+        profilePath,
+        createdAt: profile.createdAt,
+        sourceSession: path.basename(profile.sourceSession || ''),
+        status: supported ? profile.status : 'legacy',
+        readyCameras: profile.readyCameras || 0,
+        totalCameras: profile.totalCameras || 0,
+        cameras: profile.cameras || {}
+      }];
+    } catch { return []; }
+  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+}
+
+function photometricProfileById(profileId) {
+  const profile = photometricProfiles().find(item => item.id === profileId);
+  if (!profile) throw new Error('Select a generated ColorChecker profile');
+  return { ...profile, profile: readJsonFile(profile.profilePath) };
+}
+
+function photometricState() {
+  return {
+    profiles: photometricProfiles(),
+    job: photometricJob,
+    captureSession: loadLatestPhotometricCaptureSession(),
+    captureSessions: photometricCaptureSessions().filter(session => session.status === 'captured'),
+    autoCapture: {
+      active: photometricAutoCapture.active,
+      intervalMs: photometricAutoCapture.intervalMs,
+      sessionId: photometricAutoCapture.sessionId,
+      status: photometricAutoCapture.status,
+      nextCaptureAt: photometricAutoCapture.nextCaptureAt,
+      lastCapturedAt: photometricAutoCapture.lastCapturedAt,
+      captureCount: photometricAutoCapture.captureCount,
+      failure: photometricAutoCapture.failure
+    }
+  };
+}
+
+function runPhotometricSolve(value = {}) {
+  if (photometricJob.state === 'running' || calibrationJob.state === 'running' || job.state === 'running' || captureService.running) {
+    throw new Error('A workflow is already running');
+  }
+  if (!fs.existsSync(CALIBRATION_PYTHON)) throw new Error('Calibration Python environment is not installed');
+  if (!fs.existsSync(PHOTOMETRIC_SCRIPT)) throw new Error('ColorChecker calibration script is missing');
+  const captureSession = photometricCaptureSessionById(value.sessionId);
+  let sourceId;
+  let sourceDirectories;
+  if (captureSession) {
+    if (captureSession.status !== 'captured') throw new Error('Finish and transfer the ColorChecker session before generating its profile');
+    sourceId = captureSession.id;
+    sourceDirectories = captureSession.samples.map(sample => sample.frameDirectory).filter(Boolean);
+    if (!sourceDirectories.length) throw new Error('The ColorChecker session has no transferred samples');
+  } else {
+    const input = resolveSplatInput(value.sessionId);
+    sourceId = input.session.session;
+    sourceDirectories = [input.sessionPath];
+  }
+  const id = `mcc24-${new Date().toISOString().replace(/[-:.]/g, '').replace('Z', 'Z')}`;
+  const outputDirectory = path.join(photometricRoot(), id);
+  fs.mkdirSync(outputDirectory, { recursive: true });
+  photometricJob = {
+    state: 'running', phase: 'Detecting ColorChecker charts', profileId: id,
+    sourceSession: sourceId, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
+  };
+  const scriptArgs = [PHOTOMETRIC_SCRIPT, '--output-dir', outputDirectory, '--source-id', sourceId];
+  for (const directory of sourceDirectories) scriptArgs.push('--session', directory);
+  execFileAsync(CALIBRATION_PYTHON, scriptArgs, { cwd: ROOT, windowsHide: true, timeout: 10 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 }).then(output => {
+    const result = parseCliJson(output.stdout);
+    if (captureSession) {
+      const solvedSession = photometricCaptureSessionById(captureSession.id);
+      solvedSession.needsResolve = false;
+      solvedSession.solvedSampleCount = solvedSession.samples.length;
+      solvedSession.lastSolvedAt = new Date().toISOString();
+      writePhotometricCaptureSession(solvedSession);
+    }
+    photometricJob = { ...photometricJob, state: 'complete', phase: 'ColorChecker profile generated', completedAt: new Date().toISOString(), result };
+  }).catch(error => {
+    let result = null;
+    try { result = parseCliJson(error.stdout || ''); } catch {}
+    const failure = result?.status === 'failed'
+      ? 'No ColorChecker was detected in the selected capture session'
+      : String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ');
+    photometricJob = { ...photometricJob, state: 'failed', phase: 'ColorChecker calibration failed', completedAt: new Date().toISOString(), result, failure };
+  });
+  return photometricJob;
+}
+
 function runCalibrationSolve(value = {}) {
   if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   if (!fs.existsSync(CALIBRATION_PYTHON)) throw new Error('Calibration Python environment is not installed');
   const session = calibrationSessionById(value.sessionId);
+  if (session.status !== 'captured') throw new Error('Finish and transfer the open ChArUco session before solving calibration');
   const family = String(value.aprilTagFamily || '36H11').toUpperCase();
   if (!['16H5', '25H9', '36H10', '36H11'].includes(family)) throw new Error('Unsupported AprilTag family');
   const tagSizeM = Number(value.aprilTagSizeM || 0.17);
@@ -694,7 +1381,9 @@ function runCalibrationSolve(value = {}) {
     CALIBRATION_SCRIPT, '--mode', 'solve', '--session', session.sessionPath, '--annotations',
     '--april-tag-family', family, '--april-tag-size-m', String(tagSizeM)
   ], { cwd: ROOT, windowsHide: true, timeout: 15 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 }).then(output => {
-    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Calibration outputs generated', completedAt: new Date().toISOString(), result: parseCliJson(output.stdout) };
+    const result = parseCliJson(output.stdout);
+    markCharucoSessionSolved(ROOT, config.outputRoot, session.id);
+    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Calibration outputs generated', completedAt: new Date().toISOString(), result };
   }).catch(error => {
     calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Calibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
   });
@@ -784,6 +1473,73 @@ async function runQuickRecalibration(value = {}) {
     const restored = await Promise.allSettled(fleet.map(phone => run(python, [
       cli, '--host', phone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw'
     ])));
+    const restoreFailures = restored.filter(item => item.status === 'rejected').length;
+    if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
+  }
+  return calibrationJob;
+}
+
+async function runFullArrayRecalibration(value = {}) {
+  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
+  const session = calibrationSessionById(value.sessionId);
+  const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
+  if (!fs.existsSync(summaryPath)) throw new Error('Run the full calibration for this session first');
+  const fleet = session.cameras.map(camera => ({ ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) }));
+  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
+  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
+  calibrationJob = {
+    state: 'running', mode: 'recalibrate-array', phase: `Arming ${fleet.length}-camera AprilTag recovery`,
+    sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
+  };
+  const python = config.pythonExecutable || 'python';
+  const cli = cameraScopeCli();
+  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 20 * 1024 * 1024 });
+  try {
+    await Promise.all(fleet.map(phone => run(python, [cli, '--host', phone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw'])));
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    calibrationJob.phase = `Capturing fixed AprilTags with ${fleet.length} cameras`;
+    const captured = await run(python, [
+      cli, 'capture-sequence', '--hosts', ...fleet.map(phone => phone.ip), '--jobs', String(fleet.length),
+      '--align-first', '--frame-count', '1', '--jpeg-quality', String(Number(config.jpegQuality) || 90),
+      '--delay-ms', '500', '--completion-timeout', '60', '--prefix', 'full-array-recalibration'
+    ]);
+    const report = parseCliJson(captured.stdout);
+    const captureId = `full-array-${Date.now()}`;
+    const captureDir = path.join(session.directory, 'analysis', 'calibration', 'quick-recalibration', 'captures', captureId);
+    fs.mkdirSync(captureDir, { recursive: true });
+    const reportByHost = new Map((report.results || []).map(result => [result.host, result]));
+    const capturedFrames = fleet.flatMap(phone => {
+      const frame = reportByHost.get(phone.ip)?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
+      return frame ? [{ phone, frame }] : [];
+    });
+    if (capturedFrames.length !== fleet.length) {
+      const capturedIds = new Set(capturedFrames.map(item => item.phone.id));
+      throw new Error(`Full-array capture is incomplete. Missing: ${fleet.filter(phone => !capturedIds.has(phone.id)).map(phone => phone.id).join(', ')}`);
+    }
+    calibrationJob.phase = `Transferring ${capturedFrames.length} full-array frames`;
+    const images = await Promise.all(capturedFrames.map(async ({ phone, frame }) => {
+      const imagePath = path.join(captureDir, `${phone.id}.jpg`);
+      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', frame.file, imagePath]);
+      return { cameraId: phone.id, imagePath, sourcePath: frame.file, actualLeaderNs: frame.actualLeaderNs ?? null };
+    }));
+    const imageSetPath = path.join(captureDir, 'image-set.json');
+    fs.writeFileSync(imageSetPath, JSON.stringify({
+      schemaVersion: 1, createdAt: new Date().toISOString(), sessionId: session.id,
+      captureMode: 'full_array_tag_map', captureReport: report.savedTo || null, images
+    }, null, 2), 'utf8');
+    calibrationJob.phase = `Solving ${fleet.length} cameras against the fixed AprilTag map`;
+    const solved = await run(CALIBRATION_PYTHON, [
+      CALIBRATION_SCRIPT, '--mode', 'recalibrate-array', '--calibration', summaryPath, '--image-set', imageSetPath
+    ], { timeout: 15 * 60 * 1000 });
+    const result = parseCliJson(solved.stdout);
+    calibrationJob = {
+      ...calibrationJob, state: 'complete', phase: `${result.readyCameraCount} of ${result.cameraCount} camera poses recovered`,
+      completedAt: new Date().toISOString(), result
+    };
+  } catch (error) {
+    calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Full-array recalibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
+  } finally {
+    const restored = await Promise.allSettled(fleet.map(phone => run(python, [cli, '--host', phone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw'])));
     const restoreFailures = restored.filter(item => item.status === 'rejected').length;
     if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
   }
@@ -915,7 +1671,7 @@ function playbackSessions() {
     if (!isWithin(splatsRoot, sessionRoot)) return null;
     const manifest = playbackManifest(ent.name);
     const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
-    const available = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(frame => frame.isDirectory() && fs.existsSync(path.join(sessionRoot, frame.name, 'scene.glb'))).length;
+    const available = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(frame => frame.isDirectory() && fs.existsSync(path.join(sessionRoot, frame.name, 'gs_ply', '0000.ply'))).length;
     if (!available) return null;
     const stat = fs.statSync(sessionRoot);
     const createdAt = manifest?.createdAt || stat.mtime.toISOString();
@@ -926,20 +1682,20 @@ function playbackSessions() {
 function playbackFrames(requestedSession) {
   const availableSessions = playbackSessions();
   const session = requestedSession || availableSessions.defaultSession;
-  if (!session || !availableSessions.sessions.some(item => item.session === session)) return { session:null, total:0, frames:[], message:'No completed GLB splat sessions were found.' };
+  if (!session || !availableSessions.sessions.some(item => item.session === session)) return { session:null, total:0, frames:[], message:'No completed Gaussian PLY sessions were found.' };
   const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
   const sessionRoot = path.resolve(splatsRoot, session);
   if (!isWithin(splatsRoot, sessionRoot)) throw new Error('Invalid splat session');
   const manifest = playbackManifest(session);
   const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
   const manifestByFolder = new Map(manifestFrames.map((frame,index) => [frame.folder, { ...frame, index }]));
-  const folders = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(ent => ent.isDirectory() && fs.existsSync(path.join(sessionRoot, ent.name, 'scene.glb'))).map(ent => ent.name);
+  const folders = fs.readdirSync(sessionRoot, { withFileTypes:true }).filter(ent => ent.isDirectory() && fs.existsSync(path.join(sessionRoot, ent.name, 'gs_ply', '0000.ply'))).map(ent => ent.name);
   folders.sort((a,b) => (manifestByFolder.get(a)?.index ?? Number.MAX_SAFE_INTEGER) - (manifestByFolder.get(b)?.index ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b));
   const frames = folders.map((folder, availableIndex) => {
-    const target = path.join(sessionRoot, folder, 'scene.glb');
+    const target = path.join(sessionRoot, folder, 'gs_ply', '0000.ply');
     const source = manifestByFolder.get(folder);
-    const query = new URLSearchParams({ session, frame:folder, file:'scene.glb', v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
-    return { index:source?.index ?? availableIndex, folder, groupedLeaderNs:source?.groupedLeaderNs ?? null, url:`/api/splat-file?${query}` };
+    const query = new URLSearchParams({ session, frame:folder, file:'gs_ply/0000.ply', v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
+    return { index:source?.index ?? availableIndex, folder, groupedLeaderNs:source?.groupedLeaderNs ?? null, format:'ply', url:`/api/splat-file?${query}` };
   });
   return { session, createdAt:manifest?.createdAt || null, total:manifestFrames.length || frames.length, frames };
 }
@@ -947,14 +1703,17 @@ function isWithin(root, target) {
   const relative = path.relative(root, target);
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
-function latestSyncFrames() {
+function latestSyncFrames(requestedSession = null) {
   const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
   const framesRoot = path.join(outputRoot, 'frames');
-  const pointer = path.join(outputRoot, 'latest-frames.txt');
-  if (!fs.existsSync(pointer)) return { session:null, frames:[], message:'Transfer a capture to create synchronized frame data.' };
-  const sessionDir = path.resolve(fs.readFileSync(pointer, 'utf8').trim());
+  let sessionName = String(requestedSession || '').trim();
+  if (!sessionName) sessionName = splatInputSessions().defaultSession || '';
+  if (!sessionName || path.basename(sessionName) !== sessionName) {
+    return { session:null, frames:[], message:'Select a transferred capture session.' };
+  }
+  const sessionDir = path.resolve(framesRoot, sessionName);
   const manifestPath = path.join(sessionDir, 'frame-manifest.json');
-  if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return { session:null, frames:[], message:'The latest frame manifest is unavailable.' };
+  if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return { session:null, frames:[], message:'The selected frame manifest is unavailable.' };
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
   const session = path.basename(sessionDir);
   const frames = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).map(frame => {
@@ -985,9 +1744,9 @@ function serveSplatFile(url, res) {
   const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
   const target = path.resolve(splatsRoot, url.searchParams.get('session') || '', url.searchParams.get('frame') || '', url.searchParams.get('file') || '');
   const ext = path.extname(target).toLowerCase();
-  if (!isWithin(splatsRoot, target) || ext !== '.glb' || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'Splat scene not found'});
+  if (!isWithin(splatsRoot, target) || !['.ply','.splat','.ksplat'].includes(ext) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'Gaussian splat file not found'});
   const stat = fs.statSync(target);
-  res.writeHead(200, {'Content-Type':'model/gltf-binary','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
+  res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
   fs.createReadStream(target).pipe(res);
 }
 const types = { '.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp' };
@@ -1007,6 +1766,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/color-processing/follow-leader' && req.method === 'POST') { const b=await body(req); return json(res,200,await syncAutomaticColor(b.leaderId, b.timeoutMs)); }
     if (url.pathname === '/api/calibration/charuco' && req.method === 'GET') return json(res,200,charucoState());
     if (url.pathname === '/api/calibration/charuco/session' && req.method === 'POST') return json(res,201,startCharucoCaptureSession(await body(req)));
+    if (url.pathname === '/api/calibration/charuco/session/resume' && req.method === 'POST') return json(res,200,resumeCharucoCaptureSession(await body(req)));
     if (url.pathname === '/api/calibration/charuco/capture' && req.method === 'POST') return json(res,202,captureCharucoPose());
     if (url.pathname === '/api/calibration/charuco/auto/start' && req.method === 'POST') return json(res,200,startCharucoAutoCapture(await body(req)));
     if (url.pathname === '/api/calibration/charuco/auto/stop' && req.method === 'POST') return json(res,200,stopCharucoAutoCapture());
@@ -1015,16 +1775,37 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
     if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
     if (url.pathname === '/api/calibration/recalibrate' && req.method === 'POST') return json(res,200,await runQuickRecalibration(await body(req)));
+    if (url.pathname === '/api/calibration/recalibrate/promote' && req.method === 'POST') return json(res,200,promoteQuickRecalibration(await body(req)));
+    if (url.pathname === '/api/calibration/recalibrate-array' && req.method === 'POST') return json(res,200,await runFullArrayRecalibration(await body(req)));
+    if (url.pathname === '/api/calibration/recalibrate-array/promote' && req.method === 'POST') return json(res,200,promoteFullArrayRecalibration(await body(req)));
+    if (url.pathname === '/api/photometric' && req.method === 'GET') return json(res,200,photometricState());
+    if (url.pathname === '/api/photometric/capture/start' && req.method === 'POST') return json(res,201,startPhotometricCaptureSession(await body(req)));
+    if (url.pathname === '/api/photometric/capture/resume' && req.method === 'POST') return json(res,200,resumePhotometricCaptureSession(await body(req)));
+    if (url.pathname === '/api/photometric/capture/auto/start' && req.method === 'POST') return json(res,200,resumePhotometricAutoCapture(await body(req)));
+    if (url.pathname === '/api/photometric/capture/auto/stop' && req.method === 'POST') return json(res,200,pausePhotometricAutoCapture());
+    if (url.pathname === '/api/photometric/capture/finish' && req.method === 'POST') return json(res,202,finishPhotometricCaptureSession());
+    if (url.pathname === '/api/photometric/capture/cancel' && req.method === 'POST') return json(res,200,await cancelPhotometricCaptureSession());
+    if (url.pathname === '/api/photometric/solve' && req.method === 'POST') return json(res,202,runPhotometricSolve(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
-    if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions());
+    if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions(url.searchParams.get('session')));
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full', b); return json(res,202,job); }
     if (url.pathname === '/api/stop' && req.method === 'POST') { stopCharucoAutoCapture('stopped'); captureService.cancel(); return json(res,200,{ok:true}); }
     if (url.pathname === '/api/splats') return json(res,200,{frames:splatFrames(),progress:latestSplatProgress()});
     if (url.pathname === '/api/playback-sessions' && req.method === 'GET') return json(res,200,playbackSessions());
     if (url.pathname === '/api/playback-frames' && req.method === 'GET') return json(res,200,playbackFrames(url.searchParams.get('session')));
-    if (url.pathname === '/api/sync-frames' && req.method === 'GET') return json(res,200,latestSyncFrames());
+    if (url.pathname === '/api/sync-frames' && req.method === 'GET') return json(res,200,latestSyncFrames(url.searchParams.get('session')));
     if (url.pathname === '/api/frame-file' && req.method === 'GET') return serveFrameFile(url,res);
     if (url.pathname === '/api/splat-file' && req.method === 'GET') return serveSplatFile(url,res);
+    const vendorFiles = {
+      '/vendor/three.module.js': path.join(ROOT, 'node_modules', 'three', 'build', 'three.module.js'),
+      '/vendor/gaussian-splats-3d.module.js': path.join(ROOT, 'node_modules', '@mkkellogg', 'gaussian-splats-3d', 'build', 'gaussian-splats-3d.module.js')
+    };
+    if (vendorFiles[url.pathname]) {
+      const vendorFile = vendorFiles[url.pathname];
+      if (!fs.existsSync(vendorFile)) return json(res,404,{error:'Viewer dependency not installed'});
+      res.writeHead(200, {'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'private, max-age=86400'});
+      return fs.createReadStream(vendorFile).pipe(res);
+    }
     let file = url.pathname === '/' ? path.join(PUBLIC,'index.html') : path.join(PUBLIC, decodeURIComponent(url.pathname));
     if (!file.startsWith(PUBLIC) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return json(res,404,{error:'Not found'});
     res.writeHead(200, {'Content-Type':types[path.extname(file)] || 'application/octet-stream'}); fs.createReadStream(file).pipe(res);
@@ -1032,4 +1813,4 @@ const server = http.createServer(async (req,res) => {
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`SPLAT//CONTROL running at http://127.0.0.1:${PORT}`));
 startGateway().catch(e => console.error(`Preview gateway unavailable: ${e.message}`));
-process.on('exit', () => { clearCharucoAutoTimer(); stopGateway(); });
+process.on('exit', () => { clearCharucoAutoTimer(); clearPhotometricAutoTimer(); stopGateway(); });

@@ -168,6 +168,23 @@ dialog input {
 }
 
 .parameter-grid strong { min-width: 28px; color: #fff; font: 12px Consolas, "SFMono-Regular", monospace; }
+.parameter-grid .parameter-value {
+  appearance: textfield;
+  width: 58px;
+  height: 23px;
+  min-width: 0;
+  margin: 0 3px;
+  padding: 0 4px;
+  border: 1px solid #60717f;
+  border-radius: 2px;
+  background: #171b20;
+  color: #fff;
+  font: 12px Consolas, "SFMono-Regular", monospace;
+  text-align: center;
+}
+.parameter-grid .parameter-value::-webkit-inner-spin-button,
+.parameter-grid .parameter-value::-webkit-outer-spin-button { margin: 0; appearance: none; }
+.parameter-grid .parameter-value:focus { border-color: var(--rice-light); outline: 1px solid var(--rice-light); }
 .parameter-grid span { margin-right: 3px; color: #81909c; font-size: 8px; }
 
 .toggle-grid {
@@ -200,6 +217,13 @@ dialog input {
   padding: 9px 11px 11px;
 }
 
+.action-stage-label {
+  grid-column: 1 / -1;
+  padding: 5px 1px 0;
+  color: var(--rice-light);
+  font: 8px Consolas, "SFMono-Regular", monospace;
+}
+
 .action-grid button,
 .primary-action {
   min-width: 0;
@@ -230,6 +254,7 @@ dialog input {
 .rec { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border: 2px solid #fff; border-radius: 50%; vertical-align: -1px; }
 
 .action-grid .stop-action { border-color: #824a43; background: #452725; color: #ffc1b5; }
+.action-grid .stop-action { grid-column: 1 / -1; }
 .action-grid button:disabled { cursor: not-allowed; opacity: .42; }
 
 .rail-log { min-height: 106px; flex: 1 0 106px; }
@@ -528,6 +553,7 @@ dialog input { height: 38px; font-size: 11px; }
   .parameter-grid label { padding: 12px 8px 11px; }
   .parameter-grid button { width: 32px; height: 32px; flex-basis: 32px; }
   .parameter-grid strong { min-width: 42px; font-size: 16px; }
+  .parameter-grid .parameter-value { width: 76px; height: 32px; font-size: 16px; }
   .toggle-grid { gap: 10px; padding: 12px 17px 15px; }
   .toggle-grid label { min-height: 44px; padding: 8px 10px; }
   .action-grid { gap: 10px; padding: 14px 17px 17px; }

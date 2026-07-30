@@ -1036,6 +1036,11 @@ def quick_recalibrate(
     calibration_path: Path,
     camera_id: str,
     image_paths: dict[str, Path],
+    require_stationary_validation: bool = True,
+    minimum_ready_tags: int = 2,
+    require_multi_camera_mapped_tag: bool = True,
+    output_dir: Path | None = None,
+    capture_mode: str = "multi_camera_array",
 ) -> dict[str, Any]:
     summary = load_json(calibration_path)
     intrinsics_payload = load_json(Path(summary["outputs"]["intrinsics"]))
@@ -1129,7 +1134,7 @@ def quick_recalibrate(
         if not known:
             rejected_tags.append({"tagId": row["tagId"], "reason": "not_in_map"})
             continue
-        if len(known.get("seenBy", [])) < 2:
+        if require_multi_camera_mapped_tag and len(known.get("seenBy", [])) < 2:
             rejected_tags.append({
                 "tagId": row["tagId"],
                 "reason": "single_camera_map",
@@ -1264,10 +1269,12 @@ def quick_recalibrate(
     )
     status = (
         "ready"
-        if len(used_tag_ids) >= 2 and rms <= 4.0 and ready_stationary >= 1
+        if len(used_tag_ids) >= minimum_ready_tags
+        and rms <= 4.0
+        and (not require_stationary_validation or ready_stationary >= 1)
         else "provisional"
     )
-    output_dir = calibration_path.parent / "quick-recalibration"
+    output_dir = output_dir or calibration_path.parent / "quick-recalibration"
     output_dir.mkdir(parents=True, exist_ok=True)
     output_path = output_dir / f"{camera_id}-{datetime.now().strftime('%Y%m%dT%H%M%S')}.json"
     result = {
@@ -1275,7 +1282,7 @@ def quick_recalibrate(
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "sessionId": summary["sessionId"],
         "cameraId": camera_id,
-        "captureMode": "multi_camera_array",
+        "captureMode": capture_mode,
         "imagePaths": {
             current_camera_id: str(image_path.resolve())
             for current_camera_id, image_path in sorted(image_paths.items())
@@ -1284,6 +1291,8 @@ def quick_recalibrate(
         "usedTagIds": used_tag_ids,
         "rejectedTags": rejected_tags,
         "observationCount": len(used_tag_ids),
+        "minimumReadyTags": minimum_ready_tags,
+        "multiCameraMappedTagRequired": require_multi_camera_mapped_tag,
         "inlierCornerCount": int(len(inlier_indices)),
         "totalCornerCount": int(len(object_points)),
         "rmsReprojectionErrorPx": rms,
@@ -1291,6 +1300,7 @@ def quick_recalibrate(
         "positionDeltaM": position_delta_m,
         "rotationDeltaDeg": rotation_delta_deg,
         "arrayValidation": {
+            "stationaryValidationRequired": require_stationary_validation,
             "capturedCameraCount": len(image_paths),
             "stationaryCameraCount": len(array_cameras),
             "readyStationaryCameraCount": ready_stationary,
@@ -1309,9 +1319,78 @@ def quick_recalibrate(
     return result
 
 
+def full_array_recalibrate(
+    calibration_path: Path,
+    image_paths: dict[str, Path],
+) -> dict[str, Any]:
+    summary = load_json(calibration_path)
+    intrinsics_payload = load_json(Path(summary["outputs"]["intrinsics"]))
+    camera_ids = sorted(
+        camera_id
+        for camera_id, camera in intrinsics_payload.get("cameras", {}).items()
+        if camera.get("solved")
+    )
+    if not camera_ids:
+        raise ValueError("The calibration profile has no solved camera intrinsics")
+
+    run_id = datetime.now().strftime("%Y%m%dT%H%M%S")
+    output_dir = calibration_path.parent / "quick-recalibration" / "full-array" / run_id
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cameras = {}
+    for camera_id in camera_ids:
+        if camera_id not in image_paths:
+            cameras[camera_id] = {
+                "cameraId": camera_id,
+                "status": "failed",
+                "failure": "No synchronized image was supplied",
+            }
+            continue
+        try:
+            cameras[camera_id] = quick_recalibrate(
+                calibration_path,
+                camera_id,
+                image_paths,
+                require_stationary_validation=False,
+                minimum_ready_tags=1,
+                require_multi_camera_mapped_tag=False,
+                output_dir=output_dir,
+                capture_mode="full_array_tag_map",
+            )
+        except Exception as error:
+            cameras[camera_id] = {
+                "cameraId": camera_id,
+                "status": "failed",
+                "failure": str(error),
+            }
+
+    ready_count = sum(item.get("status") == "ready" for item in cameras.values())
+    output_path = output_dir / "result.json"
+    result = {
+        "schemaVersion": 1,
+        "type": "full-array-recalibration",
+        "id": run_id,
+        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "sessionId": summary["sessionId"],
+        "status": "ready" if ready_count == len(camera_ids) else "provisional",
+        "cameraCount": len(camera_ids),
+        "readyCameraCount": ready_count,
+        "referenceTagId": 0,
+        "coordinateFrame": "apriltag:0",
+        "poseConvention": "cameraFromReferenceTag",
+        "imagePaths": {
+            camera_id: str(image_path.resolve())
+            for camera_id, image_path in sorted(image_paths.items())
+        },
+        "cameras": cameras,
+        "outputPath": str(output_path.resolve()),
+    }
+    output_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return result
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("inspect", "solve", "recalibrate"), default="inspect")
+    parser.add_argument("--mode", choices=("inspect", "solve", "recalibrate", "recalibrate-array"), default="inspect")
     parser.add_argument("--session", type=Path, help="Path to a transferred ChArUco session.json")
     parser.add_argument("--min-corners", type=int, default=8, help="Minimum interpolated corners for a valid view")
     parser.add_argument("--annotations", action="store_true", help="Write annotated previews for selected frames")
@@ -1322,6 +1401,16 @@ def main() -> int:
     parser.add_argument("--image", type=Path, help="New camera image containing a mapped AprilTag")
     parser.add_argument("--image-set", type=Path, help="JSON manifest containing one recalibration image per camera")
     args = parser.parse_args()
+    if args.mode == "recalibrate-array":
+        if not args.calibration or not args.image_set:
+            parser.error("recalibrate-array requires --calibration and --image-set")
+        manifest = load_json(args.image_set.resolve())
+        image_paths = {
+            str(item["cameraId"]): Path(item["imagePath"]).resolve()
+            for item in manifest.get("images", [])
+        }
+        print(json.dumps(full_array_recalibrate(args.calibration.resolve(), image_paths), indent=2))
+        return 0
     if args.mode == "recalibrate":
         if not args.calibration or not args.camera_id or (not args.image and not args.image_set):
             parser.error("recalibrate requires --calibration, --camera-id, and --image-set or --image")

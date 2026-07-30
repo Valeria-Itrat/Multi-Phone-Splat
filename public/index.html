@@ -51,23 +51,23 @@
         </div>
         <div id="cameraGrid" class="camera-grid"></div>
         <nav class="section-tabs device-workflow-tabs" aria-label="Device workflow">
-          <button class="active" data-device-tab="calibSync">CALIB / SYNC</button>
-          <button data-device-tab="capture">CAPTURE</button>
-          <button data-device-tab="transfer">TRANSFER</button>
+          <button class="active" data-device-tab="calibSync">01 CALIBRATION</button>
+          <button data-device-tab="synchronization">02 SYNCHRONIZATION</button>
+          <button data-device-tab="captureTransfer">03 CAPTURE AND TRANSFER</button>
         </nav>
-        <div id="deviceWorkflowPanels" class="workflow-panel-host"></div>
+        <div id="deviceWorkflowPanels" class="workflow-panel-host device-workflow-stack"></div>
       </section>
 
       <section id="calibSync" class="view">
         <div class="view-heading">
-          <div><span class="kicker">ARRAY GEOMETRY + TIMING</span><h1>Calibration and synchronization</h1></div>
-          <span class="view-context" id="syncIntervalState">Awaiting measured interval</span>
+          <div><span class="kicker">01 CAMERA GEOMETRY</span><h1>Calibration</h1></div>
+          <span class="view-context" id="calibrationContext">Synchronized board acquisition</span>
         </div>
         <nav class="calibration-tabs" aria-label="Calibration sections">
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
-          <button data-calibration-tab="timing">TEMPORAL SYNC</button>
           <button data-calibration-tab="results">SOLVE CALIBRATION</button>
           <button data-calibration-tab="recalibrate">QUICK RECALIBRATION</button>
+          <button data-calibration-tab="photometric">COLORCHECKER</button>
         </nav>
 
         <div class="calibration-panel active" data-calibration-panel="charuco">
@@ -88,9 +88,11 @@
                 <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
                 <label>INITIAL REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
                 <label>AUTO CAPTURE INTERVAL (S)<input id="charucoAutoIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
+                <label class="wide">SESSION TO EXTEND<select id="charucoResumeSession"></select></label>
               </div>
               <div class="charuco-actions">
                 <button id="startCharucoSessionBtn">NEW AUTO SESSION</button>
+                <button id="resumeCharucoSessionBtn">CONTINUE SELECTED SESSION</button>
                 <button class="primary-action" id="captureCharucoPoseBtn" disabled>STOP AUTO CAPTURE</button>
                 <button id="finishCharucoSessionBtn" disabled>FINISH + TRANSFER SESSION</button>
                 <button class="danger-action" id="cancelCharucoSessionBtn" disabled>CANCEL SESSION</button>
@@ -170,16 +172,95 @@
               <div class="calibration-run-actions"><button class="primary-action" id="runRecalibrationBtn">CAPTURE ARRAY + RECALIBRATE</button></div>
             </section>
             <section class="tool-panel">
-              <div class="panel-heading"><div><span>LATEST UPDATE</span><h2>Recovered camera pose</h2></div></div>
+              <div class="panel-heading"><div><span>POSE CANDIDATE</span><h2>Review and activate</h2></div><b id="recalibrationActiveState">NOT ACTIVE</b></div>
+              <div class="calibration-form recalibration-review-form">
+                <label>RECORDED RESULT<select id="recalibrationResultSelect"></select></label>
+              </div>
               <div class="calibration-output-list" id="recalibrationOutput"><p class="empty-state">The array capture will validate mapped tags and recover the selected camera pose.</p></div>
+              <div class="calibration-run-actions"><button id="promoteRecalibrationBtn" disabled>USE POSE FOR SPLATS</button></div>
+            </section>
+          </div>
+          <div class="full-array-recalibration">
+            <div class="calibration-solve-grid">
+              <section class="tool-panel">
+                <div class="panel-heading"><div><span>ALL CAMERAS MOVED</span><h2>Full array pose recovery</h2></div><b id="fullArrayRecalibrationState">IDLE</b></div>
+                <div class="calibration-form">
+                  <label>COORDINATE FRAME<input value="APRILTAG 0 / FIXED TAG MAP" readonly></label>
+                  <label>CAMERAS REQUIRED<input id="fullArrayCameraCount" value="-" readonly></label>
+                </div>
+                <div class="calibration-run-actions"><button class="primary-action" id="runFullArrayRecalibrationBtn">CAPTURE + RECALIBRATE ALL CAMERAS</button></div>
+              </section>
+              <section class="tool-panel">
+                <div class="panel-heading"><div><span>ARRAY CANDIDATE</span><h2>Review and activate together</h2></div><b id="fullArrayActiveState">NOT ACTIVE</b></div>
+                <div class="calibration-form recalibration-review-form">
+                  <label>RECORDED ARRAY RESULT<select id="fullArrayResultSelect"></select></label>
+                </div>
+                <div class="calibration-quality-list" id="fullArrayRecalibrationOutput"><p class="empty-state">Capture one synchronized image from every camera with the fixed AprilTags visible.</p></div>
+                <div class="calibration-run-actions"><button id="promoteFullArrayRecalibrationBtn" disabled>USE ALL POSES FOR SPLATS</button></div>
+              </section>
+            </div>
+          </div>
+        </div>
+
+        <div class="calibration-panel" data-calibration-panel="photometric">
+          <div class="summary-strip">
+            <div><span>CHART</span><strong>CLASSIC 24</strong></div>
+            <div><span>PROFILE STATUS</span><strong id="photometricProfileStatus">NOT GENERATED</strong></div>
+            <div><span>CAMERAS READY</span><strong id="photometricReadyCount">0 / 0</strong></div>
+            <div><span>DETECTIONS</span><strong id="photometricDetectionCount">0</strong></div>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>PHOTOMETRIC INPUT</span><h2>ColorChecker capture</h2></div><b id="photometricSolveState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>COLORCHECKER SESSION<select id="photometricSessionSelect"></select></label>
+                <label>CHART TYPE<input value="X-RITE / CALIBRITE CLASSIC 24" readonly></label>
+                <label>AUTO CAPTURE INTERVAL (S)<input id="photometricIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
+              </div>
+              <div class="charuco-actions photometric-capture-actions">
+                <button id="startPhotometricCaptureBtn">NEW AUTO SESSION</button>
+                <button id="resumePhotometricCaptureBtn">ADD IMAGES TO SESSION</button>
+                <button id="togglePhotometricCaptureBtn" disabled>PAUSE AUTO CAPTURE</button>
+                <button id="finishPhotometricCaptureBtn" disabled>FINISH + TRANSFER SESSION</button>
+                <button class="danger-action" id="cancelPhotometricCaptureBtn" disabled>CANCEL SESSION</button>
+              </div>
+              <div class="photometric-session-strip">
+                <div><span>ACTIVE SESSION</span><strong id="photometricCaptureSessionId">NONE</strong></div>
+                <div><span>SAMPLES</span><strong id="photometricSampleCount">0</strong></div>
+                <div><span>NEXT SAMPLE</span><strong id="photometricNextCapture">-</strong></div>
+              </div>
+              <div class="calibration-run-actions">
+                <button class="primary-action" id="runPhotometricBtn">GENERATE COLOR PROFILE</button>
+              </div>
+              <div class="calibration-output-list" id="photometricOutputs"><p class="empty-state">Select a transferred session containing the ColorChecker in view.</p></div>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>PER-CAMERA QUALITY</span><h2>Color correction</h2></div><b id="photometricCameraSolved">0 / 0</b></div>
+              <div class="calibration-quality-list" id="photometricCameraQuality"><p class="empty-state">Generate a profile to inspect chart detections and residual color error.</p></div>
             </section>
           </div>
         </div>
       </section>
 
+      <section id="synchronization" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">02 ARRAY TIMING</span><h1>Synchronization</h1></div>
+          <span class="view-context" id="syncIntervalState">Awaiting measured interval</span>
+        </div>
+        <div id="synchronizationPanelHost"></div>
+      </section>
+
+      <section id="captureTransfer" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">03 ACQUISITION + INGEST</span><h1>Capture and transfer</h1></div>
+          <span class="view-context">Phase-aligned sequence acquisition and workstation ingest</span>
+        </div>
+        <div id="captureTransferPanels" class="capture-transfer-stack"></div>
+      </section>
+
       <section id="capture" class="view">
         <div class="view-heading">
-          <div><span class="kicker">SEQUENCE ACQUISITION</span><h1>Capture</h1></div>
+          <div><span class="kicker">SEQUENCE ACQUISITION</span><h2>Capture plan and results</h2></div>
           <span class="view-context" id="capturePlanState">Ready to arm array</span>
         </div>
         <div class="summary-strip">
@@ -209,7 +290,7 @@
 
       <section id="transfer" class="view">
         <div class="view-heading">
-          <div><span class="kicker">DATA INGEST</span><h1>Transfer</h1></div>
+          <div><span class="kicker">DATA INGEST</span><h2>Transfer status</h2></div>
           <span class="view-context" id="transferState">No transfer running</span>
         </div>
         <div class="summary-strip">
@@ -228,7 +309,10 @@
       <section id="frameReview" class="view">
         <div class="view-heading">
           <div><span class="kicker">TRANSFERRED FRAME DATA</span><h1>Frame review</h1></div>
-          <button class="secondary-button" id="refreshReview">REFRESH FRAMES</button>
+          <div class="review-session-tools">
+            <label>CAPTURE SESSION<select id="reviewSessionSelect" aria-label="Capture session"></select></label>
+            <button class="secondary-button" id="refreshReview">REFRESH</button>
+          </div>
         </div>
         <div class="review-toolbar">
           <button id="reviewPrev">PREVIOUS</button>
@@ -263,6 +347,11 @@
           <label>CALIBRATION PROFILE<select id="splatCalibrationSession"></select></label>
           <label class="splat-calibration-toggle"><input id="useCalibratedCameras" type="checkbox" checked><span>USE CALIBRATED INTRINSICS + EXTRINSICS</span></label>
         </section>
+        <section class="splat-calibration-bar splat-photometric-bar">
+          <div><span>CAMERA COLOR</span><strong id="splatPhotometricStatus">CAMERA OUTPUT</strong></div>
+          <label>COLORCHECKER PROFILE<select id="splatPhotometricProfile"></select></label>
+          <label class="splat-calibration-toggle"><input id="usePhotometricProfile" type="checkbox"><span>APPLY COLOR PROFILE BEFORE DA3</span></label>
+        </section>
         <section class="splat-input-bar">
           <div><span>CAPTURE DATA</span><strong id="splatInputStatus">NO INPUT SELECTED</strong></div>
           <label>INPUT SESSION<select id="splatInputSession"></select></label>
@@ -280,12 +369,13 @@
           <div><span class="kicker">VOLUMETRIC OUTPUT</span><h1>Splat review</h1></div>
           <div class="playback-tools">
             <label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label>
+            <label>SCENE UP<select id="sceneUpAxis" aria-label="Scene up direction"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y / GLTF DEFAULT</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
             <button id="refreshSplats" title="Discover new splat sessions">REFRESH</button>
             <span class="live-readout"><i></i><b id="frameCount">0 splat frames ready</b></span>
           </div>
         </div>
         <div class="player">
-          <canvas id="splatCanvas"></canvas>
+          <div id="splatCanvas" class="splat-canvas-host"></div>
           <div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div>
           <div class="viewer-empty" id="viewerEmpty">SELECT OR GENERATE A SPLAT SESSION</div>
           <div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM</div>
@@ -307,7 +397,7 @@
       </section>
 
       <section class="rail-section control-panel">
-        <div class="rail-heading"><div><span>CONTROL PANEL</span><strong>Capture configuration</strong></div><button class="config-button" id="settingsBtn">SYSTEM CONFIG</button></div>
+        <div class="rail-heading"><div><span>AUTO-APPLIED ON CAPTURE</span><strong>Capture settings</strong></div><button class="config-button" id="settingsBtn">SYSTEM CONFIG</button></div>
         <div class="field-grid">
           <label class="wide">SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
           <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
@@ -316,10 +406,12 @@
           <label>FORMAT<select id="captureKind"><option value="yuv-jpeg">SYNC JPEG</option></select></label>
         </div>
         <div class="parameter-grid">
-          <label>EXPOSURE TIME<div><button data-step="exposureMs" data-dir="-1" aria-label="Decrease exposure">-</button><strong id="exposureMs">8.0</strong><span>ms</span><button data-step="exposureMs" data-dir="1" aria-label="Increase exposure">+</button></div></label>
-          <label>ISO<div><button data-step="iso" data-dir="-1" aria-label="Decrease ISO">-</button><strong id="iso">100</strong><button data-step="iso" data-dir="1" aria-label="Increase ISO">+</button></div></label>
+          <label>EXPOSURE TIME<div><button data-exposure-step="-1" aria-label="Previous exposure preset" title="Previous exposure preset">-</button><input id="exposureMsInput" class="parameter-value" type="number" min="0.1" max="100" step="0.1" value="8" list="exposurePresets" inputmode="decimal" aria-label="Exposure time in milliseconds"><span>ms</span><button data-exposure-step="1" aria-label="Next exposure preset" title="Next exposure preset">+</button></div></label>
+          <label>ISO<div><button data-iso-step="-1" aria-label="Previous ISO preset" title="Previous ISO preset">-</button><input id="isoInput" class="parameter-value" type="number" min="25" max="1600" step="25" value="100" list="isoPresets" inputmode="numeric" aria-label="ISO value"><button data-iso-step="1" aria-label="Next ISO preset" title="Next ISO preset">+</button></div></label>
           <label>FRAME RATE<div><button data-step="frameRate" data-dir="-1" aria-label="Decrease frame rate">-</button><strong id="frameRate">30</strong><span>fps</span><button data-step="frameRate" data-dir="1" aria-label="Increase frame rate">+</button></div></label>
         </div>
+        <datalist id="exposurePresets"><option value="1"><option value="2"><option value="4"><option value="5"><option value="8"><option value="10"><option value="16"><option value="25"><option value="30"></datalist>
+        <datalist id="isoPresets"><option value="100"><option value="200"><option value="400"><option value="800"><option value="1600"></datalist>
         <div class="toggle-grid">
           <label><input id="alignBeforeCapture" type="checkbox" checked><span>ALIGN BEFORE CAPTURE</span></label>
           <label><input id="wakeBeforeCapture" type="checkbox"><span>WAKE / RELAUNCH FIRST</span></label>
@@ -327,15 +419,17 @@
       </section>
 
       <section class="rail-section action-panel">
-        <div class="rail-heading"><div><span>ARRAY COMMANDS</span><strong>Operator actions</strong></div></div>
+        <div class="rail-heading"><div><span>WORKFLOW COMMANDS</span><strong>Operator actions</strong></div></div>
         <div class="action-grid">
+          <span class="action-stage-label">01 PREPARE ARRAY</span>
           <button id="wakeBtn">WAKE + RESTART</button>
-          <button id="applyBtn">APPLY CONFIG</button>
           <button id="syncBtn">SYNC ARRAY</button>
-          <button id="transferBtn">TRANSFER FILES</button>
-          <button id="captureBtn" class="primary-action"><span class="rec"></span>START PHASE CAPTURE</button>
-          <button id="computeBtn">COMPUTE SPLATS</button>
-          <button id="fullRunBtn">RUN FULL PIPELINE</button>
+          <span class="action-stage-label">02 ACQUIRE DATA</span>
+          <button id="captureBtn" class="primary-action"><span class="rec"></span>CAPTURE + TRANSFER</button>
+          <button id="transferBtn">RETRY LAST TRANSFER</button>
+          <span class="action-stage-label">03 RECONSTRUCT</span>
+          <button id="computeBtn">COMPUTE SELECTED INPUT</button>
+          <button id="fullRunBtn">CAPTURE + TRANSFER + SPLAT</button>
           <button id="stopBtn" class="stop-action" disabled>STOP WORKFLOW</button>
         </div>
       </section>
@@ -483,7 +577,8 @@
     </form>
   </dialog>
   <div id="toast"></div>
-  <script src="/splat-viewer.js?v=0.1.1"></script>
-  <script src="/app.js?v=0.2.4"></script>
+  <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
+  <script src="/splat-viewer.js?v=0.2.1"></script>
+  <script src="/app.js?v=0.2.5"></script>
 </body>
 </html>

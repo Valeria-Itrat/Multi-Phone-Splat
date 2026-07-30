@@ -8,9 +8,11 @@ const {
   CameraScopeCaptureService,
   analyseCaptureReport,
   buildCaptureSequenceArgs,
+  buildPhotometricJpegArgs,
   buildPhaseAlignArgs,
   buildSyncArgs,
   parseCliJson,
+  photometricFrameFromCli,
   selectedPhones,
   stableCameraId,
   transferFileName
@@ -108,6 +110,37 @@ test('each calibration pose pauses preview, aligns, captures, and restores previ
   service.restorePreviewPipeline = async (_config, _phones, force) => lifecycle.push(`restore:${force}`);
   await service.run('calibration');
   assert.deepEqual(lifecycle, ['prepare', 'align', 'capture:false', 'restore:true']);
+});
+
+test('ColorChecker samples use live still JPEGs without restarting previews', async () => {
+  const lifecycle = [];
+  const service = new CameraScopeCaptureService({
+    root: process.cwd(),
+    getConfig: () => ({ phones, frameCount: 1, restorePreviewAfterCapture: true }),
+    log: () => {},
+    update: () => {},
+    stage: () => {}
+  });
+  service.prepareCapturePipeline = async () => lifecycle.push('prepare');
+  service.capturePhotometricJpegs = async () => {
+    lifecycle.push('live-jpeg');
+    return { metrics: {} };
+  };
+  service.restorePreviewPipeline = async () => lifecycle.push('restore');
+  await service.run('photometric');
+  assert.deepEqual(lifecycle, ['live-jpeg']);
+});
+
+test('ColorChecker live JPEG command preserves the configured Camera2 session', () => {
+  const args = buildPhotometricJpegArgs('cli.py', phones[0], { sessionPrefix: 'checker-001' });
+  assert.ok(args.includes('jpg'));
+  assert.ok(args.includes('--skip-setup'));
+  assert.equal(args.includes('set'), false);
+  assert.equal(args.includes('--stream'), false);
+  const frame = photometricFrameFromCli('JPG: ack=3.0ms done=92.0ms app=88ms bytes=456789 file=checker-001-cam-1.jpg', 1234);
+  assert.equal(frame.fileName, 'checker-001-cam-1.jpg');
+  assert.equal(frame.sizeBytes, 456789);
+  assert.equal(frame.event, 'sequenceFrameSaved');
 });
 
 test('fast calibration capture supports one frame and a short scheduling delay', () => {

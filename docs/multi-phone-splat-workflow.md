@@ -2,9 +2,21 @@
 
 This workspace integrates CameraScope's tested synchronized capture CLI with Depth-Anything-3. CameraScope remains responsible for UDP clock synchronization, sensor phase alignment, shared leader timestamps, sequence scheduling, and timing reports.
 
+## Dashboard Acquisition Workspace
+
+**Devices** keeps the live previews fixed above three workflow tabs:
+**Calibration**, **Synchronization**, and **Capture and Transfer**. Calibration
+contains ChArUco Capture, Solve Calibration, and Quick Recalibration. The shared
+operator rail is ordered as prepare array, acquire data, and reconstruct.
+Capture configuration is applied automatically at the start of every capture;
+there is no separate Apply Config command.
+
+**Frame Review** can load any transferred volumetric session from its session
+selector. Calibration sessions are excluded from that list.
+
 ## ChArUco Calibration Capture
 
-Dashboard version 0.2 adds session-based ChArUco acquisition to **Devices > Calib / Sync**. The physical board profile is tracked in `config\charuco-board.json`:
+Dashboard version 0.2 adds session-based ChArUco acquisition to **Devices > Calibration > ChArUco Capture**. The physical board profile is tracked in `config\charuco-board.json`:
 
 - 8 columns by 11 rows
 - 0.067 m square length
@@ -17,6 +29,8 @@ Start a session after selecting the participating phones and reference camera. S
 
 Start **New Auto Session** to arm the selected phones. Once ready, the server captures one synchronized image per phone automatically, waiting two seconds by default after each completed pose before starting the next one. **Stop Auto Capture** pauses future poses without interrupting an in-progress save, and **Resume Auto Capture** continues the same session. **Finish + Transfer Session** transfers all stored poses in one batch.
 
+To improve a provisional solution, choose a completed dataset in **Session to Extend** and press **Continue Selected Session**. The same camera selection is required. Existing manifests and pose numbers are retained, new poses continue at the next index, and the next **Finish + Transfer Session** transfers only those new captures. The session remains marked **Needs Re-solve** until **Re-solve with N Poses** completes successfully over the accumulated dataset.
+
 Install the solver environment with `requirements-calibration.txt` in `.venv-calibration`. In **Solve Calibration**, select a transferred session, choose the AprilTag family, enter the measured black-square tag size in meters, and run **Generate Calibration Profile**. The dashboard launches `scripts\charuco_calibrate.py` and writes:
 
 - `analysis\calibration\intrinsics.json`
@@ -28,6 +42,8 @@ The summary reports valid and rejected ChArUco views, accepted and rejected boar
 
 In **Quick Recalibration**, select a solved profile and the camera that moved. **Capture Array + Recalibrate** pauses the calibrated array, records and transfers one synchronized JPEG per camera, and restores every preview afterward. Tags mapped by only one camera are excluded. Stationary-camera observations validate the saved map, while all accepted corners in the target image are solved jointly with RANSAC and nonlinear PnP refinement. The output under `analysis\calibration\quick-recalibration` includes `cameraFromTag0`, position and rotation deltas from the saved pose, reprojection RMS, inlier count, accepted/rejected tags, and per-camera array health. A ready result requires at least two accepted tags, RMS at or below 4 px, and at least one stationary camera consistent with the saved map.
 
+Recalibration results are pose candidates and do not alter reconstruction geometry automatically. Select a saved result, inspect its quality metrics, and press **Use Pose for Splats** to promote a `READY` candidate. The dashboard saves the previous `extrinsics.json` and calibration summary under `quick-recalibration\history`, then replaces only the selected camera in the active extrinsics file. Splat Gen reads that active file through the same calibration summary, so no additional profile selection is required after promotion.
+
 ## Calibrated Splat Generation
 
 In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric capture. Calibration acquisition sessions are excluded. **Frame Scope** chooses every synchronized instant in that session or one specific `frame-*` folder. **Capture + Transfer 1 Frame** creates a new synchronized one-frame input session without starting DA3; after transfer, select that session and compute it.
@@ -35,6 +51,8 @@ In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric cap
 Camera geometry is selected independently. Choose a tag0-anchored calibration profile and leave **Use Calibrated Intrinsics + Extrinsics** enabled. The dashboard passes both the selected capture data and profile to `scripts\run_da3_sequential.py`. For every chosen synchronized frame folder, the runner identifies each image by its stable `cam-N` filename, scales its intrinsic matrix to the image resolution, removes OpenCV lens distortion, and calls DA3 with `(N, 3, 3)` intrinsics and `(N, 4, 4)` metric world-to-camera extrinsics. The supplied world frame is AprilTag `0`. Disable the option to compare against DA3-estimated poses.
 
 Use the same physical camera/lens selection used during calibration. A changed zoom, digital crop, camera facing, or incompatible aspect ratio requires new intrinsics. A missing camera is allowed, but every image present in a frame must have solved intrinsics and extrinsics in the selected profile.
+
+**Splat Review** discovers each `gs_ply/0000.ply` output and renders its native Gaussian position, scale, rotation, opacity, and color. It does not use the `scene.glb` point-cloud preview.
 
 ## Components
 

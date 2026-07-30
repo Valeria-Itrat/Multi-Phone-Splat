@@ -124,6 +124,14 @@ session prefix, frame count, JPEG quality, fleet-level color processing,
 optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts,
 measured frame intervals, and cross-phone timing statistics.
 
+**Devices** keeps the live camera previews fixed at the top and organizes the
+workspace below them into three tabs: **Calibration** (ChArUco Capture, Solve
+Calibration, and Quick Recalibration), **Synchronization**, and **Capture and
+Transfer**. Capture configuration is applied automatically when a capture
+starts, so the operator rail follows the working order without a separate
+Apply Config step. **Frame Review** includes a session selector for inspecting
+any transferred volumetric session, not only the most recent capture.
+
 Run the automated checks after installation:
 
 ```powershell
@@ -143,13 +151,17 @@ npm test
 - Calibration environment missing: recreate `.venv-calibration` using the
   commands above.
 
-Version 0.2 adds synchronized ChArUco acquisition under **Devices > Calib / Sync**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session validates the selected array while previews remain live. Each pose pauses the preview pipeline, phase-aligns the phones, saves one JPEG per phone, and restores the previews; **Finish + Transfer Session** performs one batched ADB transfer.
+Version 0.2 adds synchronized ChArUco acquisition under **Devices > Calibration > ChArUco Capture**. The tracked board profile is `config/charuco-board.json`: 8 by 11 squares, 0.067 m square length, 0.050 m marker length, and `DICT_4X4_50`. Creating a session validates the selected array while previews remain live. Each pose pauses the preview pipeline, phase-aligns the phones, saves one JPEG per phone, and restores the previews; **Finish + Transfer Session** performs one batched ADB transfer.
 
 During ChArUco acquisition, **New Auto Session** arms the selected phones and then records one synchronized image per phone automatically. The default pause between completed poses is two seconds and can be changed before starting. **Stop Auto Capture** prevents the next pose without interrupting an image currently being saved; **Resume Auto Capture** continues the same session. Images remain on the phones until **Finish + Transfer Session** performs one batch transfer.
 
+If a solved session has cameras with insufficient views, select it under **Session to Extend** and press **Continue Selected Session**. The dashboard retains every transferred pose, resumes numbering at the next pose, and transfers only the new captures when the session is finished again. The profile is marked **Needs Re-solve** until the calibration solver is run over the accumulated dataset.
+
 After transfer, **Solve Calibration** selects a session and runs `scripts/charuco_calibrate.py`. ChArUco observations solve the OpenCV intrinsics and initial camera poses. The solver iteratively rejects high-error intrinsic views, estimates every board pose with PnP RANSAC, filters inconsistent pairwise transforms, and reports all accepted and rejected observations. The selected initial reference camera is only a temporary origin used to connect the ChArUco pose graph. With the intrinsics fixed, AprilTags seen by multiple cameras refine the rig poses using a robust Huber loss and a second outlier-filtered pass. The solver then changes the coordinate basis of every camera and tag so AprilTag `0` is the final world origin. A ready profile requires tag `0` to have robust multicamera support.
 
-**Quick Recalibration** selects the camera that moved and captures one synchronized JPEG from every calibrated camera. Tags mapped by only one camera are excluded. The stationary cameras validate the saved tag map while the target camera is solved jointly from all accepted tag corners using RANSAC and nonlinear PnP refinement. The result reports position and rotation deltas, reprojection RMS, inlier corners, accepted and rejected tags, and stationary-camera health before all previews are restored.
+**Splat Review** loads each generated `gs_ply/0000.ply` directly as a Gaussian scene. The renderer uses the stored Gaussian position, scale, rotation, opacity, and color rather than the `scene.glb` point-cloud preview.
+
+**Quick Recalibration** selects the camera that moved and captures one synchronized JPEG from every calibrated camera. Tags mapped by only one camera are excluded. The stationary cameras validate the saved tag map while the target camera is solved jointly from all accepted tag corners using RANSAC and nonlinear PnP refinement. The result reports position and rotation deltas, reprojection RMS, inlier corners, accepted and rejected tags, and stationary-camera health before all previews are restored. Saved results remain candidates until an operator reviews a `READY` result and presses **Use Pose for Splats**. Promotion backs up the current profile and replaces only that camera's active extrinsic pose; subsequent calibrated Splat Gen runs use the promoted value automatically.
 
 **Splat Gen** explicitly separates capture data from camera geometry. Select an **Input Session**, choose **All Frames** or one **Single Frame**, and independently select the tag0-anchored calibration profile. **Capture + Transfer 1 Frame** records a new synchronized instant without launching reconstruction; select the newly created session and press **Compute Splats** when ready. With **Use Calibrated Intrinsics + Extrinsics** enabled, the runner matches each prepared JPEG to its stable `cam-N` ID, scales the intrinsic matrix when the capture resolution differs, undistorts the image, and supplies DA3 with metric `world-to-camera` matrices in the AprilTag `0` coordinate frame. Disable the option to retain DA3's original pose-estimation mode.
 
