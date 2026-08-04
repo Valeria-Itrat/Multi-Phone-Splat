@@ -381,6 +381,10 @@
               <label><span class="field-name">MOTION THRESHOLD</span><input id="dynamic4dSegmentationFlow" type="number" min="0" max="50" step="0.05" value="0.75"></label>
               <label><span class="field-name">MINIMUM REGION</span><input id="dynamic4dSegmentationMinimumArea" type="number" min="1" max="1000000" step="32" value="256"></label>
             </div>
+            <section id="dynamic4dMaskReview" class="dynamic-mask-review" hidden>
+              <header><div><span>MASK REVIEW</span><strong id="dynamic4dMaskReviewLabel">SELECT A VIEW</strong></div><div class="compact-actions"><select id="dynamic4dMaskReviewCamera"></select><input id="dynamic4dMaskReviewFrame" type="range" min="0" max="0" value="0"></div></header>
+              <div class="dynamic-mask-canvas-wrap"><canvas id="dynamic4dMaskReviewCanvas"></canvas><p id="dynamic4dMaskReviewEmpty">GENERATE DYNAMIC MASKS TO REVIEW THE OVERLAY</p></div>
+            </section>
           </section>
           <section class="dynamic4d-step">
             <header class="dynamic4d-step-head"><div><span>03</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>

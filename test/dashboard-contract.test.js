@@ -294,6 +294,9 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(html, /GENERATE DYNAMIC MASKS/);
   assert.match(app, /runDynamic4d\('segment'\)/);
   assert.match(server, /Generic dynamic-region segmentation/);
+  assert.match(server, /serveDynamic4dMaskReviewFile/);
+  assert.match(html, /id="dynamic4dMaskReviewCanvas"/);
+  assert.match(app, /drawDynamicMaskReview/);
   assert.match(colmapExporter, /dynamic_masks/);
   assert.match(official4dgs, /MASKED_TRAINER/);
   assert.match(colmapExporter, /cameras\.txt/);

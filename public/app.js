@@ -30,6 +30,7 @@ let skeletonTimer = 0;
 let bodyVisible = false;
 let dynamic4dData = { sessions: [], calibrationProfiles: [], runs: [] };
 let dynamic4dRunData = { run: null, audit: null, dataset: null, staticReport: null, hullReport: null, dynamicReport: null };
+let dynamicMaskReviewToken = 0;
 let dynamic4dFrameIndex = 0;
 let playbackStartedAt = 0;
 let playbackStartIndex = 0;
@@ -1426,6 +1427,7 @@ function renderDynamic4dRun() {
     ? `${String(segmentation.status).toUpperCase()} / ${(Number(segmentation.meanCoverage || 0) * 100).toFixed(1)}% COVERAGE`
     : 'NOT GENERATED';
   $('#dynamic4dSegmentationStatus').className = segmentation ? segmentation.status === 'complete' ? 'sync-good' : 'sync-warn' : '';
+  configureDynamicMaskReview();
   const fixedPoseColmap = staticReport?.initializationBackend === 'pycolmap/fixed-pose-triangulation';
   renderColmapQuality(staticReport?.triangulation || null);
   $('#dynamic4dStaticStatus').textContent = fixedPoseColmap
@@ -1446,6 +1448,53 @@ function renderDynamic4dRun() {
     : `<option value="${esc(fallbackValidation)}">${esc(fallbackValidation.toUpperCase())}</option>`;
   validationSelect.value = cameraIds.includes(previousValidation) ? previousValidation : fallbackValidation;
   updateDynamic4dRunActions();
+}
+
+function configureDynamicMaskReview() {
+  const panel = $('#dynamic4dMaskReview');
+  const dataset = dynamic4dRunData?.dataset;
+  const frames = (dataset?.frames || []).filter(frame => frame.views?.some(view => view.dynamicMask));
+  panel.hidden = !frames.length;
+  if (!frames.length) return;
+  const camera = $('#dynamic4dMaskReviewCamera');
+  const previous = camera.value;
+  const cameraIds = [...new Set(frames.flatMap(frame => frame.views.filter(view => view.dynamicMask).map(view => view.cameraId)))];
+  camera.innerHTML = cameraIds.map(id => `<option value="${esc(id)}">${esc(id.toUpperCase())}</option>`).join('');
+  if (cameraIds.includes(previous)) camera.value = previous;
+  const timeline = $('#dynamic4dMaskReviewFrame');
+  timeline.max = Math.max(0, frames.length - 1);
+  timeline.value = Math.min(Number(timeline.value) || 0, frames.length - 1);
+  drawDynamicMaskReview();
+}
+
+async function drawDynamicMaskReview() {
+  const dataset = dynamic4dRunData?.dataset;
+  const runId = dynamic4dRunData?.run?.runId;
+  const cameraId = $('#dynamic4dMaskReviewCamera')?.value;
+  const candidates = (dataset?.frames || []).filter(frame => frame.views?.some(view => view.cameraId === cameraId && view.dynamicMask));
+  const frame = candidates[Math.min(Number($('#dynamic4dMaskReviewFrame')?.value) || 0, Math.max(candidates.length - 1, 0))];
+  if (!runId || !cameraId || !frame) return;
+  const token = ++dynamicMaskReviewToken;
+  const query = new URLSearchParams({run:runId,frame:String(frame.frameIndex),camera:cameraId});
+  const load = kind => new Promise((resolve,reject) => { const image=new Image(); image.onload=()=>resolve(image); image.onerror=reject; image.src=`/api/dynamic4d/mask-review-file?${query}&kind=${kind}&v=${Date.now()}`; });
+  try {
+    const [source, mask] = await Promise.all([load('image'), load('mask')]);
+    if (token !== dynamicMaskReviewToken) return;
+    const canvas = $('#dynamic4dMaskReviewCanvas');
+    canvas.width = source.naturalWidth; canvas.height = source.naturalHeight;
+    const context = canvas.getContext('2d');
+    context.drawImage(source,0,0);
+    const scratch = document.createElement('canvas'); scratch.width=canvas.width; scratch.height=canvas.height;
+    const scratchContext=scratch.getContext('2d'); scratchContext.drawImage(mask,0,0,canvas.width,canvas.height);
+    const pixels=scratchContext.getImageData(0,0,canvas.width,canvas.height).data;
+    const overlay=context.createImageData(canvas.width,canvas.height);
+    let selected=0;
+    for(let index=0;index<pixels.length;index+=4){ const alpha=pixels[index]; if(alpha>8){ overlay.data[index]=255; overlay.data[index+1]=35; overlay.data[index+2]=35; overlay.data[index+3]=Math.round(alpha*.58); selected++; } }
+    scratchContext.putImageData(overlay,0,0);
+    context.drawImage(scratch,0,0);
+    $('#dynamic4dMaskReviewLabel').textContent=`FRAME ${frame.frameIndex} / ${cameraId.toUpperCase()} / ${(selected/(canvas.width*canvas.height)*100).toFixed(1)}%`;
+    $('#dynamic4dMaskReviewEmpty').hidden=true;
+  } catch { $('#dynamic4dMaskReviewEmpty').hidden=false; }
 }
 
 function metricValue(value, unit = '') {
@@ -2056,6 +2105,8 @@ async function boot() {
   $('#refreshDynamic4d').onclick = () => loadDynamic4dState();
   $('#prepareDynamic4d').onclick = () => runDynamic4d('prepare');
   $('#segmentDynamic4d').onclick = () => runDynamic4d('segment');
+  $('#dynamic4dMaskReviewCamera').onchange = drawDynamicMaskReview;
+  $('#dynamic4dMaskReviewFrame').oninput = drawDynamicMaskReview;
   $('#initializeDynamic4dCanonical').onclick = () => runDynamic4d('static');
   $('#trainDynamic4d').onclick = () => runDynamic4d('dynamic');
   $('#exportDynamic4dTimeline').onclick = () => runDynamic4d('export');

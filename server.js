@@ -2434,6 +2434,23 @@ function serveDynamic4dStaticFile(url, res) {
   res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
   fs.createReadStream(target).pipe(res);
 }
+function serveDynamic4dMaskReviewFile(url, res) {
+  const run = dynamic4dRun(url.searchParams.get('run'));
+  if (!run.datasetPath) return json(res,404,{error:'Prepared dataset not found'});
+  const dataset = readJsonFile(run.datasetPath);
+  const frameIndex = Number(url.searchParams.get('frame'));
+  const cameraId = String(url.searchParams.get('camera') || '').toLowerCase();
+  const frame = (dataset.frames || []).find(item => Number(item.frameIndex) === frameIndex);
+  const view = frame?.views?.find(item => String(item.cameraId).toLowerCase() === cameraId);
+  const kind = url.searchParams.get('kind') === 'mask' ? 'mask' : 'image';
+  const target = view ? path.resolve(kind === 'mask' ? String(view.dynamicMask || '') : String(view.image || '')) : null;
+  const ext = target ? path.extname(target).toLowerCase() : '';
+  if (!target || !isWithin(run.directory, target) || !['.jpg','.jpeg','.png','.webp'].includes(ext) || !fs.existsSync(target)) {
+    return json(res,404,{error:`Dynamic review ${kind} not found`});
+  }
+  res.writeHead(200, {'Content-Type':types[ext] || 'application/octet-stream','Cache-Control':'private, max-age=60'});
+  fs.createReadStream(target).pipe(res);
+}
 function colmapDiagnostic(runId) {
   const run = dynamic4dRun(runId);
   if (!run.hasStatic) throw new Error('COLMAP initialization not found');
@@ -2539,6 +2556,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/dynamic4d/run' && req.method === 'GET') return json(res,200,dynamic4dRunData(url.searchParams.get('run')));
     if (url.pathname === '/api/dynamic4d/run' && req.method === 'POST') return json(res,202,runDynamic4d(await body(req)));
     if (url.pathname === '/api/dynamic4d/static-file' && req.method === 'GET') return serveDynamic4dStaticFile(url,res);
+    if (url.pathname === '/api/dynamic4d/mask-review-file' && req.method === 'GET') return serveDynamic4dMaskReviewFile(url,res);
     if (url.pathname === '/api/dynamic4d/colmap-diagnostic' && req.method === 'GET') return json(res,200,colmapDiagnostic(url.searchParams.get('run')));
     if (url.pathname === '/api/dynamic4d/dynamic-file' && req.method === 'GET') return serveDynamic4dDynamicFile(url,res);
     if (url.pathname === '/api/dynamic4d/cuda-info' && req.method === 'GET') {
