@@ -4,6 +4,17 @@
   "outputDirectory": "captures/multi-phone-splat/dynamic4d/run-001",
   "excludedCameraIds": [],
   "maximumFrameSpreadMs": 2.0,
+  "dynamicSegmentation": {
+    "differenceThreshold": 18.0,
+    "flowThreshold": 0.75,
+    "minimumComponentArea": 256,
+    "analysisMaxDimension": 640,
+    "useSemanticInstances": true,
+    "semanticScoreThreshold": 0.7,
+    "semanticMotionOverlap": 0.04,
+    "morphologyRadius": 3,
+    "maximumMeanCoverage": 0.65
+  },
   "staticBaseline": {
     "frameIndex": 0,
     "minimumTriangulatedPoints": 100,
@@ -15,6 +26,9 @@
   "dynamicBaseline": {
     "repositoryPath": "C:/Users/EXP_Research/repo/4DGaussians",
     "pythonExecutable": "C:/Users/EXP_Research/repo/4DGaussians/.venv/Scripts/python.exe",
-    "iterations": 15000
+    "iterations": 15000,
+    "useDynamicMasks": true,
+    "requireDynamicMasks": false,
+    "dynamicMaskWeight": 3.0
   }
 }

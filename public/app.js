@@ -1421,6 +1421,11 @@ function renderDynamic4dRun() {
   $('#dynamic4dDynamicSync').className = dynamicSync.className;
   $('#dynamic4dDatasetStatus').textContent = dataset ? `READY / ${dataset.frameCount} FRAMES / FULL RGB` : 'NOT PREPARED';
   $('#dynamic4dDatasetStatus').className = dataset ? 'sync-good' : '';
+  const segmentation = dataset?.dynamicSegmentation;
+  $('#dynamic4dSegmentationStatus').textContent = segmentation
+    ? `${String(segmentation.status).toUpperCase()} / ${(Number(segmentation.meanCoverage || 0) * 100).toFixed(1)}% COVERAGE`
+    : 'NOT GENERATED';
+  $('#dynamic4dSegmentationStatus').className = segmentation ? segmentation.status === 'complete' ? 'sync-good' : 'sync-warn' : '';
   const fixedPoseColmap = staticReport?.initializationBackend === 'pycolmap/fixed-pose-triangulation';
   renderColmapQuality(staticReport?.triangulation || null);
   $('#dynamic4dStaticStatus').textContent = fixedPoseColmap
@@ -1478,6 +1483,7 @@ async function loadDynamic4dRun(runId) {
 
 function updateDynamic4dRunActions() {
   const unavailable = job?.state === 'running' || !$('#dynamic4dRunSelect')?.value;
+  $('#segmentDynamic4d').disabled = unavailable;
   $('#initializeDynamic4dCanonical').disabled = unavailable;
   $('#exportDynamic4dTimeline').disabled = unavailable;
   const qualityStatus = dynamic4dRunData?.staticReport?.triangulation?.quality?.status;
@@ -1526,7 +1532,7 @@ async function loadDynamic4dState(preferredRunId = $('#dynamic4dRunSelect')?.val
 function dynamic4dRequest(command) {
   return {
     command,
-    runId: ['static', 'dynamic', 'export'].includes(command) ? $('#dynamic4dRunSelect').value || null : null,
+    runId: ['segment', 'static', 'dynamic', 'export'].includes(command) ? $('#dynamic4dRunSelect').value || null : null,
     dynamicSession: $('#dynamic4dDynamicSession').value,
     calibrationSessionId: $('#dynamic4dCalibration').value,
     excludedCameraIds: $$('#dynamic4dCameraSelection input:not(:checked)').map(input => input.value),
@@ -1537,6 +1543,11 @@ function dynamic4dRequest(command) {
     minimumTriangulatedPoints: Number($('#dynamic4dMinimumPoints').value),
     dynamicIterations: Number($('#dynamic4dIterations').value),
     dynamicDownscale: Number($('#dynamic4dDownscale').value)
+    , segmentationDifferenceThreshold: Number($('#dynamic4dSegmentationDifference').value)
+    , segmentationFlowThreshold: Number($('#dynamic4dSegmentationFlow').value)
+    , segmentationMinimumArea: Number($('#dynamic4dSegmentationMinimumArea').value)
+    , dynamicMaskWeight: Number($('#dynamic4dMaskWeight').value)
+    , requireDynamicMasks: $('#dynamic4dRequireMasks').checked
     , qualityOverride: $('#dynamic4dQualityOverride').checked
   };
 }
@@ -1546,7 +1557,7 @@ async function runDynamic4d(command) {
     job = await api('/api/dynamic4d/run', { method: 'POST', body: JSON.stringify(dynamic4dRequest(command)) });
     renderJob();
     $('#dynamic4dState').textContent = 'RUNNING';
-    toast(command === 'prepare' ? 'FULL-SCENE DATASET PREPARATION STARTED' : command === 'static' ? 'COLMAP TEMPORAL EXPORT STARTED' : command === 'dynamic' ? 'OFFICIAL HUST 4DGAUSSIANS TRAINING STARTED' : 'DATASET AUDIT STARTED');
+    toast(command === 'prepare' ? 'FULL-SCENE DATASET PREPARATION STARTED' : command === 'segment' ? 'DYNAMIC-REGION SEGMENTATION STARTED' : command === 'static' ? 'COLMAP TEMPORAL EXPORT STARTED' : command === 'dynamic' ? 'OFFICIAL HUST 4DGAUSSIANS TRAINING STARTED' : 'DATASET AUDIT STARTED');
   } catch (error) { toast(error.message); }
 }
 
@@ -2044,6 +2055,7 @@ async function boot() {
   $('#captureSingleSplatFrame').onclick = () => run('capture-transfer', true, { singleFrame: true });
   $('#refreshDynamic4d').onclick = () => loadDynamic4dState();
   $('#prepareDynamic4d').onclick = () => runDynamic4d('prepare');
+  $('#segmentDynamic4d').onclick = () => runDynamic4d('segment');
   $('#initializeDynamic4dCanonical').onclick = () => runDynamic4d('static');
   $('#trainDynamic4d').onclick = () => runDynamic4d('dynamic');
   $('#exportDynamic4dTimeline').onclick = () => runDynamic4d('export');

@@ -250,7 +250,7 @@ test('splat generation explicitly selects capture session and frame scope', () =
 });
 
 test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => {
-  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
+  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'segmentDynamic4d', 'dynamic4dSegmentationDifference', 'dynamic4dSegmentationFlow', 'dynamic4dSegmentationMinimumArea', 'dynamic4dSegmentationStatus', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dMaskWeight', 'dynamic4dRequireMasks', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/dynamic4d\/run/);
@@ -290,7 +290,11 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.doesNotMatch(html, /CAPTURE EMPTY RIG|DIFF TEST|DIFF ALL|dynamic4dBackgroundSession/);
   assert.doesNotMatch(app, /captureDynamic4dBackground|testDynamic4dMask|generateDynamic4dMasks|showDynamic4dFrame/);
   assert.doesNotMatch(server, /\/api\/dynamic4d\/(background|preview)|mask-preview|visual-hull|foreground-static/);
-  assert.doesNotMatch(html, /SEMANTIC|MASK|VISUAL HULL/);
+  assert.match(html, /GENERATE DYNAMIC MASKS/);
+  assert.match(app, /runDynamic4d\('segment'\)/);
+  assert.match(server, /Generic dynamic-region segmentation/);
+  assert.match(colmapExporter, /dynamic_masks/);
+  assert.match(official4dgs, /MASKED_TRAINER/);
   assert.match(colmapExporter, /cameras\.txt/);
   assert.match(colmapExporter, /images\.txt/);
   assert.match(colmapTriangulator, /points3D\.txt/);

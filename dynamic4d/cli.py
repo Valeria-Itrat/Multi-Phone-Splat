@@ -9,11 +9,12 @@ from .io import CaptureSession, load_calibration, read_json, write_json
 from .colmap_export import export_official_4dgs_dataset
 from .full_scene import prepare_full_scene_dataset
 from .official_4dgs import export_official_4dgs_timeline, train_official_4dgs
+from .dynamic_segmentation import segment_dynamic_regions
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generic calibrated multi-view 4D preprocessing")
-    parser.add_argument("command", choices=["audit", "prepare", "static", "dynamic", "export"])
+    parser.add_argument("command", choices=["audit", "prepare", "segment", "static", "dynamic", "export"])
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     config_path = args.config.resolve()
@@ -68,11 +69,17 @@ def main() -> int:
         report["excludedFrameIndices"] = excluded_dynamic_indices
         report["sessionAudit"] = session_audit
         write_json(output / "preprocessed" / "full-scene-dataset.json", report)
-    elif args.command in {"static", "dynamic", "export"}:
+    elif args.command in {"segment", "static", "dynamic", "export"}:
         dataset_path = output / "preprocessed" / "full-scene-dataset.json"
         if not dataset_path.is_file():
             raise ValueError("Prepare the calibrated full-scene dataset before training")
-        if args.command == "static":
+        if args.command == "segment":
+            report = segment_dynamic_regions(
+                dataset_path,
+                output / "segmentation",
+                config.get("dynamicSegmentation", {}),
+            )
+        elif args.command == "static":
             report = export_official_4dgs_dataset(
                 dataset_path,
                 cameras,

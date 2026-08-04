@@ -737,20 +737,20 @@ function dynamic4dNumber(value, fallback, minimum, maximum) {
 function runDynamic4d(value = {}) {
   if (job.state === 'running' || captureService.running || human4dProcess || dynamic4dProcess) throw new Error('A workflow is already running');
   if (!fs.existsSync(DYNAMIC4D_SCRIPT)) throw new Error('Official 4DGaussians pipeline files are missing');
-  const command = ['prepare', 'static', 'dynamic', 'export'].includes(value.command) ? value.command : 'audit';
+  const command = ['prepare', 'segment', 'static', 'dynamic', 'export'].includes(value.command) ? value.command : 'audit';
   const gaussianPython = String(config.official4dgsPython || DEFAULTS.official4dgsPython);
   const utilityPython = fs.existsSync(CALIBRATION_PYTHON)
     ? CALIBRATION_PYTHON
     : String(config.pythonExecutable || DEFAULTS.pythonExecutable);
-  const python = ['dynamic', 'export'].includes(command) ? gaussianPython : utilityPython;
+  const python = ['segment', 'dynamic', 'export'].includes(command) ? gaussianPython : utilityPython;
   const dynamic = resolveSplatInput(value.dynamicSession);
   const calibration = splatCalibrationSummary(value.calibrationSessionId);
   const root = dynamic4dRoot();
   fs.mkdirSync(root, { recursive: true });
   const slug = dynamic.session.session.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 54);
-  let runId = ['static', 'dynamic', 'export'].includes(command) ? String(value.runId || '').trim() : '';
+  let runId = ['segment', 'static', 'dynamic', 'export'].includes(command) ? String(value.runId || '').trim() : '';
   let directory = runId ? path.resolve(root, runId) : null;
-  if (['static', 'dynamic', 'export'].includes(command) && (!runId || !directory || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json')))) {
+  if (['segment', 'static', 'dynamic', 'export'].includes(command) && (!runId || !directory || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json')))) {
     throw new Error('Prepare a calibrated full-scene run before importing or training');
   }
   if (command === 'dynamic') {
@@ -760,6 +760,10 @@ function runDynamic4d(value = {}) {
     if (!quality) throw new Error('Rebuild COLMAP to generate the pre-training quality report');
     if (quality.status === 'rejected' && !value.qualityOverride) {
       throw new Error(`COLMAP quality is ${String(quality.status).toUpperCase()}. Review the quality panel or explicitly enable TRAIN ANYWAY.`);
+    }
+    const segmentation = readJsonFile(path.join(directory, 'preprocessed', 'full-scene-dataset.json'))?.dynamicSegmentation;
+    if (segmentation?.status === 'review-required' && !value.qualityOverride) {
+      throw new Error('Dynamic segmentation requires review. Inspect its coverage or explicitly enable TRAIN ANYWAY.');
     }
   }
   if (!runId || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json'))) {
@@ -777,6 +781,17 @@ function runDynamic4d(value = {}) {
       .map(cameraId => String(cameraId).toLowerCase())
       .filter(cameraId => /^cam-\d+$/.test(cameraId)))].sort(),
     maximumFrameSpreadMs: dynamic4dNumber(value.maximumFrameSpreadMs, 2, 0.05, 40),
+    dynamicSegmentation: {
+      differenceThreshold: dynamic4dNumber(value.segmentationDifferenceThreshold, 18, 1, 255),
+      flowThreshold: dynamic4dNumber(value.segmentationFlowThreshold, 0.75, 0, 50),
+      minimumComponentArea: Math.round(dynamic4dNumber(value.segmentationMinimumArea, 256, 1, 1000000)),
+      analysisMaxDimension: 640,
+      useSemanticInstances: true,
+      semanticScoreThreshold: 0.7,
+      semanticMotionOverlap: 0.04,
+      morphologyRadius: 3,
+      maximumMeanCoverage: 0.65
+    },
     validationCameraIds: [validationCameraId],
     staticBaseline: {
       frameIndex: canonicalFrameIndex,
@@ -789,7 +804,10 @@ function runDynamic4d(value = {}) {
     dynamicBaseline: {
       repositoryPath: path.resolve(String(config.official4dgsRoot || DEFAULTS.official4dgsRoot)),
       pythonExecutable: path.resolve(gaussianPython),
-      iterations: Math.round(dynamic4dNumber(value.dynamicIterations, 15000, 100, 100000))
+      iterations: Math.round(dynamic4dNumber(value.dynamicIterations, 15000, 100, 100000)),
+      useDynamicMasks: true,
+      requireDynamicMasks: Boolean(value.requireDynamicMasks),
+      dynamicMaskWeight: dynamic4dNumber(value.dynamicMaskWeight, 3, 0, 20)
     }
   };
   const configPath = path.join(directory, 'config.json');
@@ -813,11 +831,13 @@ function runDynamic4d(value = {}) {
       { id: 'geometry', label: 'Geometry audit', status: 'running' },
       { id: 'synchronization', label: 'Session timing', status: 'pending' },
       { id: 'dataset', label: 'Calibrated full-scene dataset', status: command === 'prepare' ? 'pending' : 'skipped' },
+      { id: 'segmentation', label: 'Generic dynamic-region segmentation', status: command === 'segment' ? 'pending' : 'skipped' },
       { id: 'static', label: 'COLMAP + temporal dataset export', status: command === 'static' ? 'pending' : 'skipped' },
       { id: 'dynamic', label: command === 'export' ? 'Temporal Gaussian PLY export' : 'Official HUST HexPlane training', status: ['dynamic', 'export'].includes(command) ? 'pending' : 'skipped' }
     ]
   });
   if (command === 'static') job.phase = `Triangulating fixed-pose COLMAP dataset from frame ${canonicalFrameIndex}`;
+  if (command === 'segment') job.phase = 'Detecting generic dynamic regions';
   if (command === 'dynamic') job.phase = 'Training official HUST 4DGaussians / HexPlane';
   if (command === 'export') job.phase = 'Exporting temporal Gaussian PLY sequence';
   addLog(`Official 4DGaussians ${command}: ${runId}`);
@@ -879,7 +899,7 @@ function runDynamic4d(value = {}) {
     }));
     Object.assign(job, {
       state: succeeded ? 'complete' : 'failed',
-      phase: succeeded ? (command === 'prepare' ? 'Calibrated full-scene dataset ready' : command === 'static' ? 'COLMAP temporal dataset ready' : command === 'dynamic' ? 'Official HUST 4DGaussians model ready' : command === 'export' ? 'Temporal Gaussian PLY sequence ready' : 'Dataset audit complete') : 'Official 4DGaussians failed',
+      phase: succeeded ? (command === 'prepare' ? 'Calibrated full-scene dataset ready' : command === 'segment' ? 'Dynamic-region masks ready for review' : command === 'static' ? 'COLMAP temporal dataset ready' : command === 'dynamic' ? 'Official HUST 4DGaussians model ready' : command === 'export' ? 'Temporal Gaussian PLY sequence ready' : 'Dataset audit complete') : 'Official 4DGaussians failed',
       progress: succeeded ? 100 : job.progress,
       completedAt, exitCode: code,
       failure

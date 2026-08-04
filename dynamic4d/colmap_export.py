@@ -86,11 +86,13 @@ def export_official_4dgs_dataset(
     downscale = max(1, int(options.get("downscale", 4)))
     root = output_dir / "dataset"
     image_root = root / "ims"
+    mask_root = root / "dynamic_masks"
     colmap_root = root / "colmap"
     colmap_images = colmap_root / "images"
     sparse = colmap_root / "sparse" / "0"
     sparse.mkdir(parents=True, exist_ok=True)
     image_root.mkdir(parents=True, exist_ok=True)
+    mask_root.mkdir(parents=True, exist_ok=True)
     colmap_images.mkdir(parents=True, exist_ok=True)
 
     first_view = frames[0]["views"][0]
@@ -143,15 +145,17 @@ def export_official_4dgs_dataset(
         camera_lines.append(f"{camera_number[camera_id]} PINHOLE {width} {height} {fx:.12g} {fy:.12g} {cx:.12g} {cy:.12g}")
     (sparse / "cameras.txt").write_text("\n".join(camera_lines) + "\n", encoding="ascii")
 
-    train_meta: dict[str, Any] = {"w": width, "h": height, "fn": [], "k": [], "w2c": [], "cam_id": []}
-    test_meta: dict[str, Any] = {"w": width, "h": height, "fn": [], "k": [], "w2c": [], "cam_id": []}
+    train_meta: dict[str, Any] = {"w": width, "h": height, "fn": [], "mask_fn": [], "k": [], "w2c": [], "cam_id": []}
+    test_meta: dict[str, Any] = {"w": width, "h": height, "fn": [], "mask_fn": [], "k": [], "w2c": [], "cam_id": []}
     image_lines = ["# Image list with two lines of data per image:", "# IMAGE_ID, QW, QX, QY, QZ, TX, TY, TZ, CAMERA_ID, NAME", "# POINTS2D[] as (X, Y, POINT3D_ID)"]
     image_id = 1
     exported_views = 0
+    masked_views = 0
+    mask_coverages: list[float] = []
     for frame in frames:
         views = {str(view["cameraId"]): view for view in frame.get("views", [])}
-        train_group = {"fn": [], "k": [], "w2c": [], "cam_id": []}
-        test_group = {"fn": [], "k": [], "w2c": [], "cam_id": []}
+        train_group = {"fn": [], "mask_fn": [], "k": [], "w2c": [], "cam_id": []}
+        test_group = {"fn": [], "mask_fn": [], "k": [], "w2c": [], "cam_id": []}
         for camera_id in camera_ids:
             view = views.get(camera_id)
             if not view:
@@ -174,14 +178,30 @@ def export_official_4dgs_dataset(
             if not cv2.imwrite(str(target), image, [cv2.IMWRITE_JPEG_QUALITY, 95]):
                 raise ValueError(f"Could not write official 4DGS image: {target}")
             _link_or_copy(target, colmap_images / name)
+            mask_name = ""
+            source_mask = view.get("dynamicMask")
+            if source_mask:
+                mask = cv2.imread(str(source_mask), cv2.IMREAD_GRAYSCALE)
+                if mask is None:
+                    raise ValueError(f"Could not read dynamic mask: {source_mask}")
+                if mask.shape[1] != width or mask.shape[0] != height:
+                    mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
+                mask = cv2.remap(mask, map_x, map_y, interpolation=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+                mask_name = Path(name).with_suffix(".png").name
+                if not cv2.imwrite(str(mask_root / mask_name), mask):
+                    raise ValueError(f"Could not write official 4DGS mask: {mask_root / mask_name}")
+                masked_views += 1
+                mask_coverages.append(float(np.count_nonzero(mask) / mask.size))
             camera = scaled_cameras[camera_id]
             if camera_id in training_ids:
                 train_group["fn"].append(name)
+                train_group["mask_fn"].append(mask_name)
                 train_group["k"].append(camera.matrix.tolist())
                 train_group["w2c"].append(camera.world_to_camera.tolist())
                 train_group["cam_id"].append(camera_number[camera_id])
             if camera_id == validation_id:
                 test_group["fn"].append(name)
+                test_group["mask_fn"].append(mask_name)
                 test_group["k"].append(camera.matrix.tolist())
                 test_group["w2c"].append(camera.world_to_camera.tolist())
                 test_group["cam_id"].append(camera_number[camera_id])
@@ -198,11 +218,11 @@ def export_official_4dgs_dataset(
             # The test stream supplies one camera pose per timestamp to the
             # official per-time exporter. A different available camera is a
             # valid time probe when the preferred reference dropped a frame.
-            for key in ("fn", "k", "w2c", "cam_id"):
+            for key in ("fn", "mask_fn", "k", "w2c", "cam_id"):
                 test_group[key].append(train_group[key][0])
         if not train_group["fn"]:
             raise ValueError(f"Frame {frame['frameIndex']} has no training views")
-        for key in ("fn", "k", "w2c", "cam_id"):
+        for key in ("fn", "mask_fn", "k", "w2c", "cam_id"):
             train_meta[key].append(train_group[key])
             test_meta[key].append(test_group[key])
     if not train_meta["fn"] or not any(test_meta["fn"]):
@@ -237,6 +257,13 @@ def export_official_4dgs_dataset(
         "colmapRoot": str(colmap_root.resolve()),
         "frameCount": len(train_meta["fn"]),
         "exportedViewCount": exported_views,
+        "dynamicMasks": {
+            "available": masked_views > 0,
+            "maskedViewCount": masked_views,
+            "coverageRatio": masked_views / max(exported_views, 1),
+            "meanPixelCoverage": float(np.mean(mask_coverages)) if mask_coverages else 0.0,
+            "directory": str(mask_root.resolve()),
+        },
         "trainingCameraIds": training_ids,
         "validationCameraIds": [validation_id],
         "validationCameraHeldOut": hold_out_validation,

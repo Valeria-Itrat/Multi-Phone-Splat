@@ -101,3 +101,24 @@ Start with 4x downscale and a short training run to verify projection and time
 grouping. Use 2x only after that smoke test succeeds. Synchronization errors,
 rolling shutter, blur, and exposure differences become direct training errors
 because this full-scene mode intentionally does not use masks.
+# Dynamic-region supervision
+
+Run `segment` after `prepare` and before `static`. The generic segmenter combines
+temporal-background disagreement with optical flow; it does not require a person
+or a known COCO class. It writes one mask per frame and camera and records mask
+coverage/confidence in `segmentation/dynamic-segmentation-report.json`.
+Results are cached by the prepared-dataset signature and segmentation options.
+Mask R-CNN instances that overlap measured motion complete known-object
+silhouettes; motion-only regions remain as a fallback for objects outside COCO.
+
+The `static` export rectifies those masks with the same OpenCV maps used for the
+RGB images and adds `mask_fn` to the upstream PanopticSports metadata. During
+`dynamic`, `scripts/train_official_4dgs_masked.py` loads the unmodified official
+repository, checks exact training-source anchors, and adds foreground-weighted
+photometric loss. HexPlane, Gaussian densification, CUDA rasterization, checkpoint
+format, and timeline export remain upstream implementations.
+
+If the mean mask coverage exceeds `maximumMeanCoverage`, segmentation is marked
+`review-required`; inspect it before training. Set `requireDynamicMasks` to true
+when an unattended run must fail instead of falling back to the official RGB-only
+loss.

@@ -12,6 +12,7 @@ from .io import write_json
 
 PSNR_PATTERN = re.compile(r"Evaluating\s+(test|train):.*?PSNR\s+([0-9.eE+-]+)")
 TIMELINE_EXPORTER = Path(__file__).resolve().parents[1] / "scripts" / "export_official_4dgs_timeline.py"
+MASKED_TRAINER = Path(__file__).resolve().parents[1] / "scripts" / "train_official_4dgs_masked.py"
 
 
 def _validate_runtime(python: str, repository: Path) -> None:
@@ -138,13 +139,23 @@ def train_official_4dgs(
     config_path = output_dir / "exp-config.py"
     log_path = output_dir / "training.log"
     _write_config(config_path, int(report["frameCount"]), iterations)
-    command = [
-        python, str(train_script),
+    masks = report.get("dynamicMasks", {})
+    use_masks = bool(options.get("useDynamicMasks", True) and masks.get("available"))
+    if options.get("requireDynamicMasks", False) and not use_masks:
+        raise RuntimeError("Dynamic masks are required by this preset but are unavailable in the official dataset")
+    trainer = MASKED_TRAINER if use_masks else train_script
+    command = [python, str(trainer)]
+    if use_masks:
+        command.extend([
+            "--repository", str(repository),
+            "--dynamic-mask-weight", str(float(options.get("dynamicMaskWeight", 3.0))),
+        ])
+    command.extend([
         "-s", str(dataset_root), "--model_path", str(model_dir),
         "--expname", output_dir.parent.name, "--configs", str(config_path),
         "--test_iterations", str(iterations), "--save_iterations", str(iterations),
         "--checkpoint_iterations", str(iterations), "--quiet",
-    ]
+    ])
     started = time.perf_counter()
     psnr: dict[str, float] = {}
     with log_path.open("w", encoding="utf-8") as log:
@@ -183,6 +194,13 @@ def train_official_4dgs(
         "backend": "hustvl/4DGaussians",
         "mode": "official-hexplane-4dgs",
         "trainingPreset": "official-multipleview-quality",
+        "dynamicMaskSupervision": {
+            "enabled": use_masks,
+            "weight": float(options.get("dynamicMaskWeight", 3.0)) if use_masks else 0.0,
+            "maskedViewCount": masks.get("maskedViewCount", 0),
+            "meanPixelCoverage": masks.get("meanPixelCoverage", 0.0),
+            "adapter": str(MASKED_TRAINER.resolve()) if use_masks else None,
+        },
         "batchSize": 4,
         "temporalResolution": 150,
         "repository": "https://github.com/hustvl/4DGaussians",
