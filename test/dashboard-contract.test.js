@@ -299,6 +299,7 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(app, /drawDynamicMaskReview/);
   assert.match(colmapExporter, /dynamic_masks/);
   assert.match(official4dgs, /MASKED_TRAINER/);
+  assert.match(fs.readFileSync(path.join(root, 'scripts', 'train_official_4dgs_masked.py'), 'utf8'), /weights_only=False/);
   assert.match(colmapExporter, /cameras\.txt/);
   assert.match(colmapExporter, /images\.txt/);
   assert.match(colmapTriangulator, /points3D\.txt/);

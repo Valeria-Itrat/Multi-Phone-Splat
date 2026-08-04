@@ -18,6 +18,7 @@ def _patch_training_source(source: str, dynamic_weight: float) -> str:
         "append": "            gt_images.append(gt_image.unsqueeze(0))\n            radii_list.append(radii.unsqueeze(0))",
         "concat": "        gt_image_tensor = torch.cat(gt_images,0)\n        # Loss",
         "loss": "        Ll1 = l1_loss(image_tensor, gt_image_tensor[:,:3,:,:])",
+        "checkpoint": "            (model_params, first_iter) = torch.load(checkpoint)",
     }
     missing = [name for name, anchor in anchors.items() if source.count(anchor) != 1]
     if missing:
@@ -49,6 +50,13 @@ def _patch_training_source(source: str, dynamic_weight: float) -> str:
         "        pixel_error = torch.abs(image_tensor - gt_image_tensor[:,:3,:,:]).mean(dim=1, keepdim=True)\n"
         f"        pixel_weight = 1.0 + dynamic_mask_tensor * {float(dynamic_weight):.8g}\n"
         "        Ll1 = (pixel_error * pixel_weight).sum() / (pixel_weight.sum() + 1e-8)",
+    )
+    # Checkpoints are generated locally by this same official training process.
+    # PyTorch 2.6+ defaults weights_only=True, while upstream checkpoints include
+    # NumPy scalars in the captured optimizer/model state.
+    source = source.replace(
+        anchors["checkpoint"],
+        "            (model_params, first_iter) = torch.load(checkpoint, weights_only=False)",
     )
     return source
 
