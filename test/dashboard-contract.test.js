@@ -275,6 +275,7 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(official4dgs, /no_do=False, no_dshs=False/);
   assert.match(server, /dynamicStale/);
   assert.match(server, /function runDynamic4d/);
+  assert.match(server, /candidate\.hasDataset && candidate\.dynamicSession === dynamic\.session\.session/);
   assert.match(server, /function dynamic4dRunData/);
   assert.match(server, /path\.join\(input\.sessionPath, 'frame-manifest\.json'\)/);
   assert.match(server, /DYNAMIC4D_SCRIPT/);

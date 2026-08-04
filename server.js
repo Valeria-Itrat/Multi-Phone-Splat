@@ -749,6 +749,12 @@ function runDynamic4d(value = {}) {
   fs.mkdirSync(root, { recursive: true });
   const slug = dynamic.session.session.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 54);
   let runId = ['segment', 'static', 'dynamic', 'export'].includes(command) ? String(value.runId || '').trim() : '';
+  if (!runId && ['segment', 'static', 'dynamic', 'export'].includes(command)) {
+    const prepared = dynamic4dRuns().find(candidate =>
+      candidate.hasDataset && candidate.dynamicSession === dynamic.session.session
+    );
+    runId = prepared?.runId || '';
+  }
   let directory = runId ? path.resolve(root, runId) : null;
   if (['segment', 'static', 'dynamic', 'export'].includes(command) && (!runId || !directory || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json')))) {
     throw new Error('Prepare a calibrated full-scene run before importing or training');
