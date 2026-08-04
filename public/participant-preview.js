@@ -1,0 +1,73 @@
+const video = document.querySelector('#participantVideo');
+const streamState = document.querySelector('#streamState');
+const wakeButton = document.querySelector('#wakePhoneBtn');
+let videoUrl = '';
+let lastCaptureState = null;
+let audioContext = null;
+
+function enableAudio() {
+  const AudioContext = window.AudioContext || window.webkitAudioContext;
+  if (!AudioContext) return;
+  if (!audioContext) audioContext = new AudioContext();
+  if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+}
+
+function playCaptureStartSound() {
+  enableAudio();
+  if (!audioContext || audioContext.state !== 'running') return;
+  const start = audioContext.currentTime;
+  [660, 880].forEach((frequency, index) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const noteStart = start + index * 0.13;
+    oscillator.type = 'sine';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, noteStart);
+    gain.gain.exponentialRampToValueAtTime(0.18, noteStart + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.12);
+    oscillator.connect(gain).connect(audioContext.destination);
+    oscillator.start(noteStart);
+    oscillator.stop(noteStart + 0.13);
+  });
+}
+
+async function refresh() {
+  try {
+    const response = await fetch('/api/participant-preview', { cache:'no-store' });
+    if (!response.ok) throw new Error('Preview unavailable');
+    const data = await response.json();
+    if (data.webrtcUrl && videoUrl !== data.webrtcUrl) {
+      videoUrl = data.webrtcUrl;
+      video.src = videoUrl;
+    }
+    const captureState = data.capture?.state || 'ready';
+    if (lastCaptureState && lastCaptureState !== 'capturing' && captureState === 'capturing') playCaptureStartSound();
+    lastCaptureState = captureState;
+    document.body.className = captureState;
+    document.querySelector('#captureLabel').textContent = data.capture?.label || 'READY';
+    document.querySelector('#captureDetail').textContent = data.capture?.detail || '';
+    streamState.textContent = data.ready ? `LIVE PREVIEW · ${data.ip}` : `WAITING FOR VIDEO · ${data.ip}`;
+  } catch {
+    streamState.textContent = 'CONTROL CONNECTION LOST';
+  }
+}
+
+async function wakePhone() {
+  enableAudio();
+  wakeButton.disabled = true;
+  wakeButton.textContent = 'WAKING...';
+  streamState.textContent = 'WAKING PREVIEW PHONE';
+  try {
+    const response = await fetch('/api/participant-preview/wake', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:'{}' });
+    if (!response.ok) throw new Error((await response.json()).error || 'Unable to wake phone');
+    streamState.textContent = 'PHONE AWAKE · WAITING FOR VIDEO';
+  } catch (error) { streamState.textContent = error.message.toUpperCase(); }
+  finally { wakeButton.disabled = false; wakeButton.textContent = 'WAKE PHONE'; }
+}
+
+setInterval(refresh, 300);
+wakeButton.addEventListener('click', wakePhone);
+window.addEventListener('pointerdown', enableAudio, { once:true });
+window.addEventListener('keydown', enableAudio, { once:true });
+setInterval(() => { document.querySelector('#previewClock').textContent = new Date().toLocaleTimeString('en-US', { hour12:false }); }, 1000);
+refresh();

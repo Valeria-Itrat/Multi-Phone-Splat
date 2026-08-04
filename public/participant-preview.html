@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Participant Preview | EXP LAB</title>
+  <link rel="stylesheet" href="/participant-preview.css?v=0.3">
+</head>
+<body class="ready">
+  <main>
+    <iframe id="participantVideo" title="Participant live preview" allow="autoplay; fullscreen" scrolling="no"></iframe>
+    <div class="shade" aria-hidden="true"></div>
+    <header><strong>EXP LAB</strong><div><span id="streamState">CONNECTING PREVIEW</span><button id="wakePhoneBtn">WAKE PHONE</button></div></header>
+    <section class="capture-signal" aria-live="assertive">
+      <i></i>
+      <h1 id="captureLabel">READY</h1>
+      <p id="captureDetail">Enter the rig and face forward</p>
+    </section>
+    <footer><span>REFERENCE VIEW · NOT PART OF THE CAPTURE ARRAY</span><time id="previewClock">00:00:00</time></footer>
+  </main>
+  <script src="/participant-preview.js?v=0.3"></script>
+</body>
+</html>

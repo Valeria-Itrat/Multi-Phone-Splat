@@ -1,0 +1,10 @@
+numpy==1.26.4
+opencv-contrib-python==4.11.0.86
+scipy==1.14.1
+mmcv==1.6.0
+lpips>=0.1.4
+pytorch-msssim>=1.0.0
+plyfile==1.0.3
+pycolmap==4.1.1
+# Official training additionally requires CUDA PyTorch and the two compiled
+# submodules from https://github.com/hustvl/4DGaussians. See the pipeline docs.

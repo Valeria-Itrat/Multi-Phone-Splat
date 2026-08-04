@@ -5,7 +5,9 @@
   "description": "Local CameraScope capture and 4D Gaussian splat control console",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "test:human4d": "python -m unittest discover -s test -p test_human4d.py",
+    "test:dynamic4d": ".venv-calibration\\Scripts\\python.exe -m unittest discover -s test -p test_dynamic4d.py"
   },
   "engines": {
     "node": ">=20"

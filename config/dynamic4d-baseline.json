@@ -1,0 +1,20 @@
+{
+  "calibrationSummary": "C:/path/to/calibration-summary.json",
+  "dynamicSession": "C:/path/to/dynamic-session",
+  "outputDirectory": "captures/multi-phone-splat/dynamic4d/run-001",
+  "excludedCameraIds": [],
+  "maximumFrameSpreadMs": 2.0,
+  "staticBaseline": {
+    "frameIndex": 0,
+    "minimumTriangulatedPoints": 100,
+    "validationCameraId": "cam-8",
+    "holdOutValidationCamera": false,
+    "downscale": 4,
+    "seed": 42
+  },
+  "dynamicBaseline": {
+    "repositoryPath": "C:/Users/EXP_Research/repo/4DGaussians",
+    "pythonExecutable": "C:/Users/EXP_Research/repo/4DGaussians/.venv/Scripts/python.exe",
+    "iterations": 15000
+  }
+}

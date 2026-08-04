@@ -7,12 +7,17 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
 const splatViewer = fs.readFileSync(path.join(root, 'public', 'splat-viewer.js'), 'utf8');
+const pointCloudViewer = fs.readFileSync(path.join(root, 'public', 'point-cloud-viewer.js'), 'utf8');
 const processLog = fs.readFileSync(path.join(root, 'public', 'process-log.html'), 'utf8');
+const participantPreview = fs.readFileSync(path.join(root, 'public', 'participant-preview.html'), 'utf8');
 const workflow = fs.readFileSync(path.join(root, 'scripts', 'multi_phone_splat_workflow.ps1'), 'utf8');
 const da3Runner = fs.readFileSync(path.join(root, 'scripts', 'run_da3_sequential.py'), 'utf8');
 const photometricCalibrator = fs.readFileSync(path.join(root, 'scripts', 'photometric_calibrate.py'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'lib', 'camerascope-capture.js'), 'utf8');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
+const colmapExporter = fs.readFileSync(path.join(root, 'dynamic4d', 'colmap_export.py'), 'utf8');
+const colmapTriangulator = fs.readFileSync(path.join(root, 'dynamic4d', 'colmap_triangulation.py'), 'utf8');
+const official4dgs = fs.readFileSync(path.join(root, 'dynamic4d', 'official_4dgs.py'), 'utf8');
 
 test('dashboard exposes required phase capture controls', () => {
   for (const id of ['sessionPrefix', 'frameCountInput', 'jpegQualityInput', 'alignBeforeCapture', 'intervalDisplay', 'wakeBeforeCapture']) {
@@ -69,7 +74,20 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.5/);
+  assert.match(html, /app\.js\?v=0\.2\.14/);
+});
+
+test('participant preview uses a dedicated non-rig phone and mirrors capture state', () => {
+  assert.match(html, /id="openParticipantPreviewBtn"/);
+  assert.match(html, /id="wakeParticipantPreviewBtn"/);
+  assert.match(app, /participant-preview\.html/);
+  assert.match(participantPreview, /id="captureLabel"/);
+  assert.match(server, /ip: '192\.168\.50\.112'/);
+  assert.match(server, /name: 'participant-preview'/);
+  assert.match(server, /\/api\/participant-preview/);
+  assert.match(server, /wakeParticipantPreview/);
+  assert.match(server, /state:'capturing'/);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, 'config', 'phone-inventory.json'), 'utf8'), /192\.168\.50\.112/);
 });
 
 test('calibration view exposes synchronized automatic ChArUco acquisition', () => {
@@ -173,6 +191,7 @@ test('splat generation can use tag0 calibrated camera geometry', () => {
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {
+  assert.match(html, /splat-viewer\.js\?v=0\.2\.3/);
   assert.match(html, /type="importmap"/);
   assert.match(html, /id="splatCanvas" class="splat-canvas-host"/);
   assert.match(html, /<script src="\/app\.js/);
@@ -184,6 +203,11 @@ test('splat review renders native Gaussian PLY outputs without converting the da
   assert.match(server, /gaussian-splats-3d\.module\.js/);
   assert.match(splatViewer, /import\('\/vendor\/gaussian-splats-3d\.module\.js'\)/);
   assert.match(splatViewer, /gpuAcceleratedSort\s*:\s*false/);
+  assert.match(splatViewer, /this\.sceneKey===nextSceneKey/);
+  assert.match(app, /viewSide: String\(playbackData\.session/);
+  assert.match(splatViewer, /if\(hadScene&&!preserveView\)await this\.viewer\.removeSplatScenes/);
+  assert.match(splatViewer, /if\(hadScene&&preserveView\)await this\.viewer\.removeSplatScenes/);
+  assert.match(splatViewer, /fetch\(url,\{cache:'force-cache'\}\)/);
   assert.doesNotMatch(splatViewer, /gl\.POINTS/);
 });
 
@@ -223,6 +247,84 @@ test('splat generation explicitly selects capture session and frame scope', () =
   assert.match(backend, /-FrameFolder/);
   assert.match(workflow, /FrameSession/);
   assert.match(workflow, /FrameFolder/);
+});
+
+test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => {
+  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /\/api\/dynamic4d\/run/);
+  assert.match(app, /excludedCameraIds/);
+  assert.match(app, /pipeline === 'full-scene-4dgs'/);
+  assert.ok((html.match(/data-tooltip=/g) || []).length >= 15);
+  assert.match(html, /class="dynamic4d-step"/);
+  assert.match(html, /class="compact-actions"/);
+  assert.match(html, /HUST 4DGaussians \/ HexPlane/);
+  assert.match(html, /BUILD COLMAP DATASET/);
+  assert.match(html, /TRAIN OFFICIAL 4DGS/);
+  assert.match(html, /id="dynamic4dHoldOutValidation"/);
+  assert.match(html, /id="exportDynamic4dTimeline"/);
+  assert.match(server, /temporalPlyDirectory/);
+  assert.match(server, /dynamicTemporalVariants/);
+  assert.match(server, /iterations:String\(report\.iterations\)/);
+  assert.match(official4dgs, /gaussian_pertimestamp_iteration_/);
+  assert.match(colmapExporter, /initUndistortRectifyMap/);
+  assert.match(official4dgs, /dynamic-report-\{iterations\}/);
+  assert.match(official4dgs, /official-multipleview-quality/);
+  assert.match(official4dgs, /dataloader=False.*batch_size=4/);
+  assert.match(official4dgs, /no_do=False, no_dshs=False/);
+  assert.match(server, /dynamicStale/);
+  assert.match(server, /function runDynamic4d/);
+  assert.match(server, /function dynamic4dRunData/);
+  assert.match(server, /path\.join\(input\.sessionPath, 'frame-manifest\.json'\)/);
+  assert.match(server, /DYNAMIC4D_SCRIPT/);
+  assert.match(server, /serveDynamic4dStaticFile/);
+  assert.match(server, /serveDynamic4dDynamicFile/);
+  assert.match(server, /\/api\/dynamic4d\/cuda-info/);
+  assert.match(server, /\/api\/dynamic4d\/cuda-render/);
+  assert.match(server, /serve_official_4dgs_renderer\.py/);
+  assert.match(app, /viewerMode === 'cuda'/);
+  assert.match(html, /cuda-splat-viewer\.js/);
+  assert.match(server, /dynamic:\$\{run\.runId\}/);
+  assert.match(server, /COLMAP DATASET DIAGNOSTIC/);
+  assert.doesNotMatch(html, /CAPTURE EMPTY RIG|DIFF TEST|DIFF ALL|dynamic4dBackgroundSession/);
+  assert.doesNotMatch(app, /captureDynamic4dBackground|testDynamic4dMask|generateDynamic4dMasks|showDynamic4dFrame/);
+  assert.doesNotMatch(server, /\/api\/dynamic4d\/(background|preview)|mask-preview|visual-hull|foreground-static/);
+  assert.doesNotMatch(html, /SEMANTIC|MASK|VISUAL HULL/);
+  assert.match(colmapExporter, /cameras\.txt/);
+  assert.match(colmapExporter, /images\.txt/);
+  assert.match(colmapTriangulator, /points3D\.txt/);
+  assert.match(colmapExporter, /worldToCamera\/COLMAP/);
+  assert.match(colmapExporter, /triangulate_fixed_poses/);
+  assert.doesNotMatch(colmapExporter, /read_gaussian_ply|source_ply/);
+  assert.match(colmapTriangulator, /fix_existing_frames\s*=\s*True/);
+  assert.match(colmapTriangulator, /triangulate_points/);
+  assert.match(colmapTriangulator, /write_rig/);
+  assert.match(colmapTriangulator, /write_frame/);
+  assert.match(colmapTriangulator, /reprojectionErrorPx/);
+  assert.match(colmapTriangulator, /triangulationAngleDeg/);
+  assert.match(colmapTriangulator, /cheiralityFailureRatio/);
+  assert.match(html, /dynamic4dColmapQuality/);
+  assert.match(html, /PRE-TRAINING QUALITY GATE/);
+  assert.match(app, /renderColmapQuality/);
+  assert.match(server, /COLMAP quality is/);
+  assert.match(app, /qualityStatus === 'rejected'/);
+  assert.doesNotMatch(server, /function da3CanonicalPly|canonicalPly\s*:/);
+  assert.match(pointCloudViewer, /PLYLoader/);
+  assert.match(pointCloudViewer, /addCameras/);
+  assert.match(app, /viewerMode === 'point-cloud'/);
+  assert.match(official4dgs, /hustvl\/4DGaussians/);
+  assert.doesNotMatch(official4dgs, /gsplat/);
+  assert.doesNotMatch(html, /id="runHuman4dBtn"/);
+  assert.doesNotMatch(html, /id="skeletonCanvas"/);
+  // Paused Human4D code remains available without occupying the active UI.
+  assert.match(server, /function runHuman4d/);
+  assert.match(server, /function human4dSkeletonData/);
+  assert.match(server, /function runHuman4dBody/);
+  assert.match(server, /HUMAN4D_SCRIPT/);
+  assert.match(html, /id="human4dPython"/);
+  assert.match(html, /id="official4dgsRoot"/);
+  assert.match(html, /id="official4dgsPython"/);
 });
 
 test('splat review can define the scene up direction', () => {

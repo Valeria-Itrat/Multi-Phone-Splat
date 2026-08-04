@@ -1,6 +1,6 @@
 .camera-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -102,6 +102,10 @@
   .cam-noise span { margin-top: 108px; font-size: 12px; }
   .cam-noise::before { width: 82px; height: 52px; }
   .cam-noise::after { width: 15px; height: 15px; }
+}
+
+@media (max-width: 1900px) {
+  .camera-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1500px) {

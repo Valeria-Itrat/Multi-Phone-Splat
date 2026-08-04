@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Synced Splat Control | Rice EXP LAB</title>
-  <link rel="stylesheet" href="/styles.css?v=0.2.3">
-  <link rel="stylesheet" href="/gateway.css?v=0.2">
-  <link rel="stylesheet" href="/controls.css?v=0.2.1">
+  <link rel="stylesheet" href="/styles.css?v=0.2.7">
+  <link rel="stylesheet" href="/gateway.css?v=0.3">
+  <link rel="stylesheet" href="/controls.css?v=0.2.2">
   <link rel="stylesheet" href="/viewer.css?v=0.1.1">
 </head>
 <body>
@@ -342,26 +342,73 @@
           <div><span class="kicker">RECONSTRUCTION WORKFLOW</span><h1>Splat generation</h1></div>
           <span class="view-context" id="jobState">IDLE</span>
         </div>
-        <section class="splat-calibration-bar">
-          <div><span>CAMERA GEOMETRY</span><strong id="splatCalibrationStatus">DA3 ESTIMATED</strong></div>
-          <label>CALIBRATION PROFILE<select id="splatCalibrationSession"></select></label>
-          <label class="splat-calibration-toggle"><input id="useCalibratedCameras" type="checkbox" checked><span>USE CALIBRATED INTRINSICS + EXTRINSICS</span></label>
+        <!-- Kept outside the operator surface for compatibility with the capture
+             controls. The supported Splat workflow below is exclusively 4DGS. -->
+        <section hidden aria-hidden="true">
+          <b id="splatInputStatus"></b><select id="splatInputSession"></select>
+          <select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select>
+          <select id="splatInputFrame"></select><select id="splatCalibrationSession"></select>
+          <input id="useCalibratedCameras" type="checkbox" checked>
+          <select id="splatPhotometricProfile"></select><input id="usePhotometricProfile" type="checkbox">
+          <b id="splatCalibrationStatus"></b><b id="splatPhotometricStatus"></b>
+          <button id="refreshSplatInputs" data-tooltip="Legacy capture input compatibility"></button>
+          <button id="captureSingleSplatFrame" data-tooltip="Legacy single-frame capture compatibility"></button>
         </section>
-        <section class="splat-calibration-bar splat-photometric-bar">
-          <div><span>CAMERA COLOR</span><strong id="splatPhotometricStatus">CAMERA OUTPUT</strong></div>
-          <label>COLORCHECKER PROFILE<select id="splatPhotometricProfile"></select></label>
-          <label class="splat-calibration-toggle"><input id="usePhotometricProfile" type="checkbox"><span>APPLY COLOR PROFILE BEFORE DA3</span></label>
-        </section>
-        <section class="splat-input-bar">
-          <div><span>CAPTURE DATA</span><strong id="splatInputStatus">NO INPUT SELECTED</strong></div>
-          <label>INPUT SESSION<select id="splatInputSession"></select></label>
-          <label>FRAME SCOPE<select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select></label>
-          <label>FRAME<select id="splatInputFrame" disabled></select></label>
-          <button id="refreshSplatInputs">REFRESH</button>
-          <button id="captureSingleSplatFrame">CAPTURE + TRANSFER 1 FRAME</button>
+        <section class="dynamic4d-panel">
+          <header class="dynamic4d-heading">
+            <div><span>OFFICIAL CALIBRATED PIPELINE</span><strong>HUST 4DGaussians / HexPlane</strong></div>
+            <b id="dynamic4dState">READY</b>
+          </header>
+          <section class="dynamic4d-step">
+            <header class="dynamic4d-step-head"><div><span>01</span><strong>Prepare calibrated sequence</strong></div><div class="compact-actions"><button id="refreshDynamic4d" title="Reload sessions and results">REFRESH</button><button id="prepareDynamic4d" class="primary-action" title="Undistort and organize all synchronized full-scene images">PREPARE DATASET</button></div></header>
+            <div class="workflow-field-grid dynamic-source-grid">
+              <label><span class="field-name">CAPTURE SESSION<span class="field-help" tabindex="0" data-tooltip="Synchronized recording used for full-scene 4DGS training.">?</span></span><select id="dynamic4dDynamicSession"></select></label>
+              <label><span class="field-name">CALIBRATION PROFILE<span class="field-help" tabindex="0" data-tooltip="Fixed intrinsics and tag0 camera poses supplied directly to the Gaussian renderer.">?</span></span><select id="dynamic4dCalibration"></select></label>
+              <label><span class="field-name">MAX SYNC SPREAD<span class="field-help" tabindex="0" data-tooltip="Frames exceeding this calibrated camera timing spread are excluded.">?</span></span><span class="unit-input"><input id="dynamic4dSyncLimit" type="number" min="0.05" max="40" step="0.05" value="2"><i>ms</i></span></label>
+            </div>
+            <div class="dynamic4d-camera-filter">
+              <div><span class="field-name">CAMERAS INCLUDED<span class="field-help" tabindex="0" data-tooltip="Exclude failed cameras before preparing the full-scene dataset.">?</span></span><b id="dynamic4dIncludedCameraCount">0 INCLUDED</b></div>
+              <div id="dynamic4dCameraSelection" class="dynamic4d-camera-options"></div>
+            </div>
+          </section>
+          <div class="dynamic4d-run-selector">
+            <label><span class="field-name">PREPARED RUN<span class="field-help" tabindex="0" data-tooltip="Run created by Prepare Dataset. Select one to build COLMAP, train, export, or review its results.">?</span></span><select id="dynamic4dRunSelect" disabled><option value="">NO PREPARED RUN</option></select></label>
+          </div>
+          <section class="dynamic4d-step">
+            <header class="dynamic4d-step-head"><div><span>02</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>
+            <div class="workflow-field-grid geometry-field-grid">
+              <label><span class="field-name">TRIANGULATION FRAME<span class="field-help" tabindex="0" data-tooltip="Synchronized timestamp used for COLMAP feature matching and triangulation while calibrated camera poses remain fixed.">?</span></span><input id="dynamic4dCanonicalFrame" type="number" min="0" step="1" value="0"></label>
+              <label><span class="field-name">MINIMUM POINTS<span class="field-help" tabindex="0" data-tooltip="Reject the COLMAP dataset when fixed-pose triangulation finds fewer reliable 3D points than this threshold.">?</span></span><input id="dynamic4dMinimumPoints" type="number" min="20" max="100000" step="20" value="100"></label>
+              <label><span class="field-name">REFERENCE CAMERA<span class="field-help" tabindex="0" data-tooltip="Camera used for temporal previews and evaluation renders. It remains in training unless the holdout option is enabled.">?</span></span><select id="dynamic4dValidationCamera"><option value="cam-10">CAM-10</option></select></label>
+              <label><span class="field-name">IMAGE RESOLUTION<span class="field-help" tabindex="0" data-tooltip="Image reduction applied during COLMAP export. Start at 4X; use 2X for the quality run.">?</span></span><select id="dynamic4dDownscale"><option value="4">4X / TEST</option><option value="2">2X / QUALITY</option><option value="1">1X / FULL</option></select></label>
+              <label class="dynamic4d-holdout-toggle"><span class="field-name">VALIDATION SPLIT<span class="field-help" tabindex="0" data-tooltip="Exclude the reference camera from optimization for an unbiased viewpoint metric. Leave off when every selected viewpoint is needed for reconstruction quality.">?</span></span><span><input id="dynamic4dHoldOutValidation" type="checkbox"><i>RESERVE REFERENCE CAMERA</i></span></label>
+            </div>
+            <section id="dynamic4dColmapQuality" class="colmap-quality" hidden>
+              <header><div><span>PRE-TRAINING QUALITY GATE</span><strong id="dynamic4dQualityVerdict">NOT EVALUATED</strong></div><p id="dynamic4dQualitySummary"></p></header>
+              <div id="dynamic4dQualityChecks" class="colmap-quality-checks"></div>
+              <details open><summary>PER-CAMERA REPROJECTION AND COVERAGE</summary><div class="colmap-table-wrap"><table><thead><tr><th>CAMERA</th><th>POINTS</th><th>MEDIAN</th><th>P95</th><th>&lt;4 PX</th><th>COVERAGE</th><th>BEHIND</th></tr></thead><tbody id="dynamic4dCameraMetrics"></tbody></table></div></details>
+              <details><summary>CAMERA-PAIR CONNECTIVITY AND TRIANGULATION</summary><div class="colmap-table-wrap"><table><thead><tr><th>PAIR</th><th>SHARED POINTS</th><th>MEDIAN ANGLE</th><th>P10 ANGLE</th><th>STATUS</th></tr></thead><tbody id="dynamic4dPairMetrics"></tbody></table></div></details>
+              <p class="colmap-quality-note">Temporal capture timing is reported separately above. Held-out PSNR, SSIM and LPIPS become available only after training; they cannot validate COLMAP before optimization.</p>
+            </section>
+          </section>
+          <section class="dynamic4d-step">
+            <header class="dynamic4d-step-head"><div><span>03</span><strong>Train and export temporal HexPlane model</strong></div><div class="compact-actions"><button id="exportDynamic4dTimeline" title="Retry only the temporal PLY export from an already trained model">EXPORT TIMELINE</button><button id="trainDynamic4d" class="primary-action" title="Train the official model and export one deformable Gaussian PLY for every timestamp">TRAIN OFFICIAL 4DGS + EXPORT</button></div></header>
+            <div class="workflow-field-grid temporal-field-grid">
+              <label><span class="field-name">FINE ITERATIONS<span class="field-help" tabindex="0" data-tooltip="Official fine-stage optimization steps. A shorter coarse stage runs first.">?</span></span><input id="dynamic4dIterations" type="number" min="100" max="100000" step="1000" value="15000"></label>
+              <label><span class="field-name">IMPLEMENTATION<span class="field-help" tabindex="0" data-tooltip="Official CVPR 2024 repository with its HexPlane model and CUDA rasterizer.">?</span></span><input value="hustvl/4DGaussians" disabled></label>
+              <label class="dynamic4d-holdout-toggle"><span class="field-name">QUALITY OVERRIDE<span class="field-help" tabindex="0" data-tooltip="Allow training a REJECTED COLMAP dataset for diagnostics. WARNING datasets can train normally.">?</span></span><span><input id="dynamic4dQualityOverride" type="checkbox"><i>TRAIN ANYWAY</i></span></label>
+            </div>
+          </section>
+          <div class="dynamic4d-readouts">
+            <div><span>CAMERA GEOMETRY</span><b id="dynamic4dGeometry">NOT PREPARED</b></div>
+            <div><span>SEQUENCE TIMING</span><b id="dynamic4dDynamicSync">NOT PREPARED</b></div>
+            <div><span>FULL-SCENE DATASET</span><b id="dynamic4dDatasetStatus">NOT PREPARED</b></div>
+            <div><span>COLMAP + TIME DATASET</span><b id="dynamic4dStaticStatus">NOT EXPORTED</b></div>
+            <div><span>OFFICIAL HEXPLANE MODEL</span><b id="dynamic4dDynamicStatus">NOT TRAINED</b></div>
+          </div>
         </section>
         <div class="pipeline" id="pipeline"></div>
-        <section class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span>DEPTH ANYTHING 3 / 4DGS</span></div><pre id="logs">Ready for capture workflow.</pre></section>
+        <section class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span>OFFICIAL HUST 4DGAUSSIANS</span></div><pre id="logs">Ready for calibrated 4DGS workflow.</pre></section>
       </section>
 
       <section id="splatReview" class="view">
@@ -369,9 +416,9 @@
           <div><span class="kicker">VOLUMETRIC OUTPUT</span><h1>Splat review</h1></div>
           <div class="playback-tools">
             <label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label>
-            <label>SCENE UP<select id="sceneUpAxis" aria-label="Scene up direction"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y / GLTF DEFAULT</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
+            <label>SCENE UP <span class="field-help" tabindex="0" data-tooltip="World-up axis used by the free-view camera.">?</span><select id="sceneUpAxis" aria-label="Scene up direction"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y / GLTF DEFAULT</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
             <button id="refreshSplats" title="Discover new splat sessions">REFRESH</button>
-            <span class="live-readout"><i></i><b id="frameCount">0 splat frames ready</b></span>
+            <span class="live-readout"><i></i><b id="frameCount">0 temporal frames ready</b></span>
           </div>
         </div>
         <div class="player">
@@ -438,6 +485,11 @@
         <div class="rail-heading"><div><span>RECENT ACTIVITY</span><strong>Process log</strong></div><button class="log-popout" id="popoutLogBtn" title="Open process log in a subwindow">POP OUT</button></div>
         <pre id="captureLogs">Ready for configuration or synchronization.</pre>
       </section>
+      <section class="rail-section participant-preview-launcher">
+        <div class="rail-heading"><div><span>PARTICIPANT EXPERIENCE</span><strong>Rig preview monitor</strong></div></div>
+        <p>Live view from 192.168.50.112. This phone is excluded from capture and calibration.</p>
+        <div class="participant-preview-actions"><button id="wakeParticipantPreviewBtn">WAKE PREVIEW PHONE</button><button id="openParticipantPreviewBtn">OPEN PARTICIPANT WINDOW</button></div>
+      </section>
     </aside>
   </div>
 
@@ -477,6 +529,9 @@
           <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
           <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
           <label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label>
+          <label>HUMAN4D CUDA PYTHON<input id="human4dPython" placeholder="C:\path\to\venv\Scripts\python.exe"></label>
+          <label class="wide">OFFICIAL 4DGAUSSIANS ROOT<input id="official4dgsRoot" placeholder="C:\path\to\4DGaussians"></label>
+          <label class="wide">OFFICIAL 4DGAUSSIANS PYTHON<input id="official4dgsPython" placeholder="C:\path\to\4DGaussians\.venv\Scripts\python.exe"></label>
           <label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label>
         </div>
       </section>
@@ -578,7 +633,10 @@
   </dialog>
   <div id="toast"></div>
   <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
-  <script src="/splat-viewer.js?v=0.2.1"></script>
-  <script src="/app.js?v=0.2.5"></script>
+  <script src="/splat-viewer.js?v=0.2.3"></script>
+  <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
+  <script src="/point-cloud-viewer.js?v=0.1.1"></script>
+  <script src="/skeleton-viewer.js?v=0.2"></script>
+  <script src="/app.js?v=0.2.14"></script>
 </body>
 </html>

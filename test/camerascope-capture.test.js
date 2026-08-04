@@ -15,7 +15,8 @@ const {
   photometricFrameFromCli,
   selectedPhones,
   stableCameraId,
-  transferFileName
+  transferFileName,
+  validateCaptureReport
 } = require('../lib/camerascope-capture');
 
 const phones = Array.from({ length: 8 }, (_, index) => ({
@@ -64,6 +65,21 @@ test('capture-sequence uses alignment and the measured interval default', () => 
   assert.equal(args[args.indexOf('--frame-count') + 1], '90');
 });
 
+test('capture-sequence can reuse an explicit phase-alignment anchor', () => {
+  const targetLeaderNs = 605_389_597_836_600;
+  const args = buildCaptureSequenceArgs('cli.py', phones, {
+    frameCount: 1,
+    jpegQuality: 90,
+    sessionPrefix: 'charuco-pose',
+    alignBeforeCapture: false,
+    skipCapturePreparation: true,
+    captureTargetLeaderNs: targetLeaderNs
+  });
+  assert.equal(args.includes('--align-first'), false);
+  assert.equal(args.includes('--skip-prepare'), true);
+  assert.equal(args[args.indexOf('--target-leader-ns') + 1], String(targetLeaderNs));
+});
+
 test('sync-many includes every selected phone and one worker per phone', () => {
   const args = buildSyncArgs('cli.py', phones, { syncSamples: 30 });
   assert.equal(args[args.indexOf('--count') + 1], '30');
@@ -95,6 +111,33 @@ test('calibration session setup keeps previews active and only refreshes clock s
   assert.deepEqual(lifecycle, ['preflight', 'sync']);
 });
 
+test('preflight retries a transient CameraScope state timeout', async () => {
+  const updates = [];
+  const logs = [];
+  const service = new CameraScopeCaptureService({
+    root: process.cwd(),
+    getConfig: () => ({}),
+    log: message => logs.push(message),
+    update: value => updates.push(value),
+    stage: () => {}
+  });
+  let stateAttempts = 0;
+  service.cameraScopeCli = () => __filename;
+  service.runCommand = async (_executable, args) => {
+    if (args[0] === '--version') return { stdout: 'Python 3' };
+    stateAttempts += 1;
+    if (stateAttempts === 1) throw new Error('timed out');
+    return { stdout: JSON.stringify({ ok: true, state: {} }) };
+  };
+
+  await service.preflight({ pythonExecutable: 'python' }, [phones[0]], false);
+
+  assert.equal(stateAttempts, 2);
+  assert.equal(updates.at(-1).preflight[0].ok, true);
+  assert.equal(updates.at(-1).preflight[0].attempts, 2);
+  assert.ok(logs.some(message => message.includes('retrying preflight')));
+});
+
 test('each calibration pose pauses preview, aligns, captures, and restores preview', async () => {
   const lifecycle = [];
   const service = new CameraScopeCaptureService({
@@ -105,11 +148,17 @@ test('each calibration pose pauses preview, aligns, captures, and restores previ
     stage: () => {}
   });
   service.prepareCapturePipeline = async () => lifecycle.push('prepare');
-  service.phaseAlign = async () => lifecycle.push('align');
-  service.captureSequence = async config => { lifecycle.push(`capture:${config.alignBeforeCapture}`); return { metrics: {} }; };
+  service.phaseAlign = async () => {
+    lifecycle.push('align');
+    return { targetLeaderTimestampNs: 605_389_597_836_600 };
+  };
+  service.captureSequence = async config => {
+    lifecycle.push(`capture:${config.alignBeforeCapture}:${config.skipCapturePreparation}:${config.allowPartialPhones}:${config.captureTargetLeaderNs}`);
+    return { metrics: {} };
+  };
   service.restorePreviewPipeline = async (_config, _phones, force) => lifecycle.push(`restore:${force}`);
   await service.run('calibration');
-  assert.deepEqual(lifecycle, ['prepare', 'align', 'capture:false', 'restore:true']);
+  assert.deepEqual(lifecycle, ['prepare', 'align', 'capture:false:true:true:605389597836600', 'restore:true']);
 });
 
 test('ColorChecker samples use live still JPEGs without restarting previews', async () => {
@@ -198,6 +247,46 @@ test('dropped events remain associated by sequenceIndex', () => {
   assert.equal(metrics.droppedFrames, 1);
   assert.equal(metrics.perPhone[2].saved, 2);
   assert.equal(metrics.perPhone[2].dropped, 1);
+});
+
+test('isolated dropped frames warn without failing the sequence', () => {
+  const report = sequenceReport(3);
+  report.results[4].frames[1] = { sequenceIndex: 1, event: 'sequenceFrameDropped', ok: false, error: 'target missed' };
+  report.results[4].ok = false;
+  report.results[4].complete = { ok: false, droppedFrameCount: 1 };
+  const warnings = validateCaptureReport(report, phones);
+  assert.deepEqual(warnings, ['192.168.50.105: 1 frame dropped; 2/3 remain usable']);
+});
+
+test('calibration accepts a pose when one camera saves no frame', () => {
+  const report = sequenceReport(1);
+  report.results[4].frames[0] = { sequenceIndex: 0, event: 'sequenceFrameDropped', ok: false, error: 'target missed' };
+  report.results[4].ok = false;
+  report.results[4].complete = { ok: false, droppedFrameCount: 1 };
+  const warnings = validateCaptureReport(report, phones, { allowPartialPhones: true });
+  assert.deepEqual(warnings, ['192.168.50.105: no frame saved for this pose; camera omitted']);
+});
+
+test('calibration still rejects a pose when the entire array saves no frames', () => {
+  const report = sequenceReport(1);
+  for (const result of report.results) {
+    result.frames[0] = { sequenceIndex: 0, event: 'sequenceFrameDropped', ok: false, error: 'target missed' };
+    result.ok = false;
+  }
+  assert.throws(
+    () => validateCaptureReport(report, phones, { allowPartialPhones: true }),
+    /no usable frames were saved by the array/
+  );
+});
+
+test('incomplete phone reports still fail capture validation', () => {
+  const report = sequenceReport(3);
+  report.results[7].frames.pop();
+  report.results[7].ok = false;
+  assert.throws(
+    () => validateCaptureReport(report, phones),
+    /192\.168\.50\.108: incomplete sequence \(2\/3 reported\)/
+  );
 });
 
 test('CLI parser retains the final JSON object after diagnostic text', () => {

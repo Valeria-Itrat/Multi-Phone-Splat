@@ -17,6 +17,13 @@
   background: #282e36;
 }
 
+.participant-preview-launcher { padding-bottom: 11px; }
+.participant-preview-launcher p { margin: 10px 11px; color: #9ca8b3; font: 9px/1.5 Consolas, "SFMono-Regular", monospace; }
+.participant-preview-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0 11px; }
+.participant-preview-actions button { min-height: 38px; padding: 5px 8px; border: 1px solid #2b88c9; border-radius: 3px; background: #17649d; color: #fff; font: 8px/1.25 Consolas, "SFMono-Regular", monospace; letter-spacing: .5px; cursor: pointer; }
+.participant-preview-actions button:first-child { border-color: #64727f; background: #36414a; }
+.participant-preview-actions button:disabled { opacity: .55; cursor: wait; }
+
 .rail-heading {
   min-height: 47px;
   display: flex;

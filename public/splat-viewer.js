@@ -12,12 +12,15 @@
       this.loading=false;
       this.loadingPromise=null;
       this.requestSerial=0;
+      this.sceneKey=null;
+      this.viewSide=1;
       this.upAxis='-Y';
       this.viewer=null;
       this.THREE=null;
       this.GaussianSplats3D=null;
       this.initializePromise=null;
       this.started=false;
+      this.prefetchedUrls=new Set();
     }
 
     async initialize(){
@@ -37,7 +40,10 @@
             sharedMemoryForWorkers:false,
             gpuAcceleratedSort:false,
             halfPrecisionCovariancesOnGPU:false,
-            sphericalHarmonicsDegree:0,
+            // Official 4DGaussians exports 45 f_rest coefficients (SH degree 3).
+            // This web renderer supports degree 2, so use its highest fidelity
+            // mode instead of flattening every Gaussian to its DC color.
+            sphericalHarmonicsDegree:2,
             sceneRevealMode:GaussianSplats3D.SceneRevealMode.Instant,
             renderMode:GaussianSplats3D.RenderMode.Always,
             antialiased:false
@@ -51,8 +57,11 @@
       return this.initializePromise;
     }
 
-    async load(url){
+    async load(url,options={}){
       if(url===this.currentUrl&&this.count)return true;
+      const nextSceneKey=options.sceneKey||url;
+      const preserveView=this.sceneKey===nextSceneKey;
+      this.viewSide=options.viewSide===-1?-1:1;
       const request=++this.requestSerial;
       if(this.loadingPromise){
         try{await this.loadingPromise}catch{}
@@ -60,7 +69,7 @@
         if(url===this.currentUrl&&this.count)return true;
       }
       this.loading=true;
-      const operation=this.loadScene(url,request);
+      const operation=this.loadScene(url,request,preserveView,nextSceneKey);
       this.loadingPromise=operation;
       try{return await operation}
       finally{
@@ -69,10 +78,14 @@
       }
     }
 
-    async loadScene(url,request){
+    async loadScene(url,request,preserveView,nextSceneKey){
       await this.initialize();
       if(request!==this.requestSerial)return false;
-      if(this.viewer.getSceneCount()>0)await this.viewer.removeSplatScenes([0],false);
+      const hadScene=this.viewer.getSceneCount()>0;
+      if(hadScene&&!preserveView)await this.viewer.removeSplatScenes([0],false);
+      // Keep the previous time sample visible while the next PLY is decoded and
+      // uploaded, but only within one timeline. Switching checkpoints releases
+      // the previous model first so two large reconstructions never share VRAM.
       await this.viewer.addSplatScene(url,{
         format:this.GaussianSplats3D.SceneFormat.Ply,
         progressiveLoad:false,
@@ -80,14 +93,16 @@
         splatAlphaRemovalThreshold:5
       });
       if(request!==this.requestSerial)return false;
+      if(hadScene&&preserveView)await this.viewer.removeSplatScenes([0],false);
       this.currentUrl=url;
+      this.sceneKey=nextSceneKey;
       this.count=this.viewer.splatMesh.getSplatCount();
       this.frameScene();
       if(!this.started){
         this.viewer.start();
         this.started=true;
       }
-      this.reset();
+      if(!hadScene||!preserveView)this.reset();
       return true;
     }
 
@@ -110,8 +125,8 @@
       const distance=this.frameDistance||5;
       const up=new this.THREE.Vector3(...UP_VECTORS[this.upAxis]);
       const view=Math.abs(up.z)>0.9
-        ? new this.THREE.Vector3(0,1,0)
-        : new this.THREE.Vector3(0,0,1);
+        ? new this.THREE.Vector3(0,this.viewSide,0)
+        : new this.THREE.Vector3(0,0,this.viewSide);
       this.viewer.camera.position.copy(center).addScaledVector(view,distance);
       this.viewer.camera.up.copy(up);
       if(this.viewer.controls){
@@ -158,8 +173,17 @@
       if(this.viewer)this.viewer.updateSplatMesh();
     }
 
-    prefetch(){
-      // Native PLY frames are large; only the active scene is kept in GPU memory.
+    setVisible(visible){
+      if(this.viewer?.renderer?.domElement)this.viewer.renderer.domElement.style.display=visible?'block':'none';
+    }
+
+    prefetch(url){
+      if(!url||this.prefetchedUrls.has(url))return;
+      this.prefetchedUrls.add(url);
+      fetch(url,{cache:'force-cache'}).then(response=>{
+        if(!response.ok)throw new Error(`PLY prefetch failed (${response.status})`);
+        return response.arrayBuffer();
+      }).catch(()=>this.prefetchedUrls.delete(url));
     }
   }
 

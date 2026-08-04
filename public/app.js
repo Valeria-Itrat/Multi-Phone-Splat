@@ -1,3 +1,4 @@
+window.__dashboardAppLoaded = true;
 let cfg;
 let job;
 let playing = false;
@@ -6,6 +7,9 @@ let reviewIndex = 0;
 let splatProgress = { session: null, completed: 0, total: 0, percent: 0 };
 let splatInputData = { defaultSession: null, sessions: [] };
 let viewer = null;
+let pointViewer = null;
+let cudaViewer = null;
+let activePlaybackViewer = null;
 let playbackSessions = [];
 let playbackData = { session: null, frames: [] };
 let playbackIndex = 0;
@@ -17,6 +21,18 @@ let colorFleet = { phones: [], mixedFields: [], total: 0, online: 0, failed: 0 }
 let charucoData = { configured: {}, session: null, phones: [] };
 let calibrationData = { sessions: [], job: { state: 'idle' } };
 let photometricData = { profiles: [], job: { state: 'idle' } };
+let skeletonRuns = [];
+let skeletonData = { frames: [] };
+let skeletonViewer = null;
+let skeletonIndex = 0;
+let skeletonPlaying = false;
+let skeletonTimer = 0;
+let bodyVisible = false;
+let dynamic4dData = { sessions: [], calibrationProfiles: [], runs: [] };
+let dynamic4dRunData = { run: null, audit: null, dataset: null, staticReport: null, hullReport: null, dynamicReport: null };
+let dynamic4dFrameIndex = 0;
+let playbackStartedAt = 0;
+let playbackStartIndex = 0;
 let midiAccess = null;
 let midiInput = null;
 let midiLearnAction = null;
@@ -276,6 +292,25 @@ function switchCalibrationTab(id) {
   $('#calibrationContext').textContent = context[id] || '';
   if (id === 'results' || id === 'recalibrate') loadCalibrationPipeline();
   if (id === 'photometric') loadPhotometricState();
+}
+
+function openParticipantPreview() {
+  const width = Math.max(900, Math.min(1600, screen.availWidth));
+  const height = Math.max(600, Math.min(1000, screen.availHeight));
+  const preview = window.open('/participant-preview.html', 'rig-participant-preview', `popup=yes,width=${width},height=${height},left=40,top=40`);
+  if (!preview) toast('ALLOW POP-UPS TO OPEN THE PARTICIPANT WINDOW');
+  else preview.focus();
+}
+
+async function wakeParticipantPreview(button = $('#wakeParticipantPreviewBtn')) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = 'WAKING PHONE...';
+  try {
+    await api('/api/participant-preview/wake', { method:'POST', body:'{}' });
+    toast('PARTICIPANT PREVIEW PHONE IS AWAKE');
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = false; button.textContent = original; }
 }
 
 function readCharucoControls() {
@@ -1049,6 +1084,9 @@ function settings() {
   $('#outputRoot').value = cfg.outputRoot;
   $('#cameraScopeRoot').value = cfg.cameraScopeRoot;
   $('#pythonExecutable').value = cfg.pythonExecutable || 'python';
+  $('#human4dPython').value = cfg.human4dPython || cfg.pythonExecutable || 'python';
+  $('#official4dgsRoot').value = cfg.official4dgsRoot || '';
+  $('#official4dgsPython').value = cfg.official4dgsPython || '';
   $('#adbExecutable').value = cfg.adbExecutable || 'adb';
   $('#phoneSettings').innerHTML = cfg.phones.map((phone, index) => `
     <div class="phone-row">
@@ -1148,6 +1186,9 @@ async function save() {
   cfg.outputRoot = $('#outputRoot').value.trim();
   cfg.cameraScopeRoot = $('#cameraScopeRoot').value.trim();
   cfg.pythonExecutable = $('#pythonExecutable').value.trim() || 'python';
+  cfg.human4dPython = $('#human4dPython').value.trim() || cfg.pythonExecutable;
+  cfg.official4dgsRoot = $('#official4dgsRoot').value.trim();
+  cfg.official4dgsPython = $('#official4dgsPython').value.trim();
   cfg.adbExecutable = $('#adbExecutable').value.trim() || 'adb';
   cfg.colorLeaderId = $('#colorLeader').value || cfg.colorLeaderId;
   $$('[data-p]').forEach(element => {
@@ -1297,6 +1338,309 @@ function organizeWorkflowLayout() {
     panel.classList.toggle('active', id === 'splatGen');
     splatHost.appendChild(panel);
   }
+}
+
+async function runHuman4d() {
+  try {
+    const frameSession = $('#splatInputSession').value;
+    const calibrationSessionId = $('#splatCalibrationSession').value;
+    if (!frameSession) throw new Error('Select a transferred capture session');
+    if (!calibrationSessionId) throw new Error('Select a Tag 0 calibration profile');
+    job = await api('/api/human4d/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        frameSession,
+        calibrationSessionId,
+        frameStart: Number($('#human4dFrameStart').value) || 0,
+        frameCount: Math.max(1, Number($('#human4dFrameCount').value) || 1),
+        frameStride: Math.max(1, Number($('#human4dFrameStride').value) || 1),
+        usePhotometricProfile: $('#usePhotometricProfile').checked,
+        photometricProfileId: $('#usePhotometricProfile').checked ? $('#splatPhotometricProfile').value : null,
+        stages: ['prepare', 'perception', 'triangulate']
+      })
+    });
+    renderJob();
+    toast('HUMAN4D MULTIVIEW PIPELINE STARTED');
+  } catch (error) { toast(error.message); }
+}
+
+async function loadHuman4dState() {
+  try {
+    const state = await api('/api/human4d');
+    skeletonRuns = (state.runs || []).filter(run => run.stages?.triangulate?.status === 'complete');
+    const select = $('#skeletonRunSelect');
+    const previous = select.value;
+    select.innerHTML = skeletonRuns.length
+      ? skeletonRuns.map(run => `<option value="${esc(run.runId)}">${esc(run.runId)} / ${esc(run.stages.triangulate.frameCount || 0)} FRAMES${run.stages?.body?.status === 'complete' ? ' / BODY READY' : ''}</option>`).join('')
+      : '<option value="">NO TRIANGULATED RUN</option>';
+    const preferred = skeletonRuns.some(run => run.runId === previous) ? previous : skeletonRuns[0]?.runId;
+    if (preferred) select.value = preferred;
+    const latest = state.runs?.[0];
+    if (latest && job?.mode !== 'human4d') $('#human4dOutput').textContent = latest.runId;
+    if (preferred && skeletonData.run?.runId !== preferred) await loadSkeletonRun(preferred);
+  } catch {}
+}
+
+function dynamic4dSyncLabel(sync) {
+  if (!sync) return { text: 'NOT AUDITED', className: '' };
+  const maximum = Number(sync.maximumObservedSpreadMs || 0).toFixed(3);
+  return sync.violationCount
+    ? { text: `FAIL / ${sync.violationCount} FRAMES / ${maximum} MS`, className: 'sync-bad' }
+    : { text: `PASS / ${maximum} MS MAX`, className: 'sync-good' };
+}
+
+function renderDynamic4dCameraSelection() {
+  const container = $('#dynamic4dCameraSelection');
+  const sessionName = $('#dynamic4dDynamicSession').value;
+  const session = (dynamic4dData.sessions || []).find(item => item.session === sessionName);
+  const cameraIds = session?.cameraIds || [];
+  const sameSession = container.dataset.session === sessionName;
+  const previous = sameSession
+    ? new Map($$('#dynamic4dCameraSelection input').map(input => [input.value, input.checked]))
+    : new Map();
+  container.dataset.session = sessionName;
+  container.innerHTML = cameraIds.map(cameraId => `
+    <label><input type="checkbox" value="${esc(cameraId)}" ${previous.get(cameraId) === false ? '' : 'checked'}><span>${esc(cameraId.toUpperCase())}</span></label>
+  `).join('') || '<span>NO CAMERA METADATA</span>';
+  const updateCount = () => {
+    const included = $$('#dynamic4dCameraSelection input:checked').length;
+    $('#dynamic4dIncludedCameraCount').textContent = `${included} INCLUDED / ${cameraIds.length - included} EXCLUDED`;
+  };
+  $$('#dynamic4dCameraSelection input').forEach(input => { input.onchange = updateCount; });
+  updateCount();
+}
+
+function renderDynamic4dRun() {
+  const { run, audit, dataset, staticReport, dynamicReport } = dynamic4dRunData;
+  const geometry = audit?.geometry || null;
+  const dynamicSync = dynamic4dSyncLabel(audit?.dynamic?.synchronization);
+  $('#dynamic4dState').textContent = run ? String(run.status || 'ready').toUpperCase() : 'READY';
+  $('#dynamic4dGeometry').textContent = geometry ? `PASS / ${geometry.cameraCount} CAMERAS / TAG0` : 'NOT PREPARED';
+  $('#dynamic4dGeometry').className = geometry ? 'sync-good' : '';
+  $('#dynamic4dDynamicSync').textContent = dynamicSync.text;
+  $('#dynamic4dDynamicSync').className = dynamicSync.className;
+  $('#dynamic4dDatasetStatus').textContent = dataset ? `READY / ${dataset.frameCount} FRAMES / FULL RGB` : 'NOT PREPARED';
+  $('#dynamic4dDatasetStatus').className = dataset ? 'sync-good' : '';
+  const fixedPoseColmap = staticReport?.initializationBackend === 'pycolmap/fixed-pose-triangulation';
+  renderColmapQuality(staticReport?.triangulation || null);
+  $('#dynamic4dStaticStatus').textContent = fixedPoseColmap
+    ? `COLMAP FIXED-POSE / ${staticReport.initialPointCount} POINTS / ${Number(staticReport.triangulation.meanReprojectionErrorPx).toFixed(2)} PX`
+    : staticReport ? `LEGACY DA3 INIT / ${staticReport.initialPointCount} POINTS / REBUILD REQUIRED` : 'NOT EXPORTED';
+  const qualityStatus = staticReport?.triangulation?.quality?.status;
+  $('#dynamic4dStaticStatus').className = fixedPoseColmap ? qualityStatus === 'ready' ? 'sync-good' : qualityStatus === 'rejected' ? 'sync-bad' : 'sync-warn' : staticReport ? 'sync-bad' : '';
+  $('#dynamic4dDynamicStatus').textContent = dynamicReport
+    ? run?.dynamicStale ? `STALE / COLMAP DATASET CHANGED / RETRAIN REQUIRED` : `READY / OFFICIAL HEXPLANE / ${dynamicReport.iterations} ITERATIONS${dynamicReport.validation?.test ? ` / ${Number(dynamicReport.validation.test).toFixed(2)} DB` : ''}`
+    : 'NOT TRAINED';
+  $('#dynamic4dDynamicStatus').className = dynamicReport ? run?.dynamicStale ? 'sync-bad' : 'sync-good' : '';
+  const cameraIds = dataset?.cameraIds || audit?.dynamic?.cameraIds || [];
+  const validationSelect = $('#dynamic4dValidationCamera');
+  const previousValidation = validationSelect.value;
+  const fallbackValidation = cameraIds.at(-1) || cfg.phones.filter(phone => phone.enabled !== false).at(-1)?.id || cfg.phones.at(-1)?.id || 'cam-1';
+  validationSelect.innerHTML = cameraIds.length
+    ? cameraIds.map(cameraId => `<option value="${esc(cameraId)}">${esc(cameraId.toUpperCase())}</option>`).join('')
+    : `<option value="${esc(fallbackValidation)}">${esc(fallbackValidation.toUpperCase())}</option>`;
+  validationSelect.value = cameraIds.includes(previousValidation) ? previousValidation : fallbackValidation;
+  updateDynamic4dRunActions();
+}
+
+function metricValue(value, unit = '') {
+  if (!Number.isFinite(Number(value))) return '-';
+  if (unit === 'ratio') return `${(Number(value) * 100).toFixed(1)}%`;
+  return `${Number(value).toFixed(unit === 'px' || unit === 'deg' ? 2 : 1)}${unit === 'px' ? ' PX' : unit === 'deg' ? '°' : unit === 'views' ? ' VIEWS' : unit === 'links' ? ' LINKS' : ''}`;
+}
+
+function qualityClass(status) { return status === 'pass' || status === 'ready' ? 'sync-good' : status === 'fail' || status === 'rejected' ? 'sync-bad' : 'sync-warn'; }
+
+function renderColmapQuality(triangulation) {
+  const panel = $('#dynamic4dColmapQuality');
+  const quality = triangulation?.quality;
+  panel.hidden = !quality;
+  if (!quality) return;
+  $('#dynamic4dQualityVerdict').textContent = quality.status.toUpperCase();
+  $('#dynamic4dQualityVerdict').className = qualityClass(quality.status);
+  $('#dynamic4dQualitySummary').textContent = quality.summary;
+  $('#dynamic4dQualityChecks').innerHTML = (quality.checks || []).map(check => `<div><span>${esc(check.label.toUpperCase())}</span><b class="${qualityClass(check.status)}">${metricValue(check.value, check.unit)} / ${esc(check.status.toUpperCase())}</b></div>`).join('');
+  $('#dynamic4dCameraMetrics').innerHTML = (triangulation.perCamera || []).map(camera => `<tr><td>${esc(camera.imageName.replace(/^f\d+_/, '').replace(/\.[^.]+$/, '').toUpperCase())}</td><td>${Number(camera.pointCount).toLocaleString()}</td><td>${metricValue(camera.reprojectionErrorPx?.median, 'px')}</td><td class="${qualityClass(camera.reprojectionErrorPx?.p95 <= 3 ? 'pass' : camera.reprojectionErrorPx?.p95 <= 5 ? 'warn' : 'fail')}">${metricValue(camera.reprojectionErrorPx?.p95, 'px')}</td><td>${metricValue(camera.reprojectionErrorPx?.within4PxRatio, 'ratio')}</td><td>${metricValue(camera.imageGridCoverageRatio, 'ratio')}</td><td>${metricValue(camera.cheiralityFailureRatio, 'ratio')}</td></tr>`).join('');
+  $('#dynamic4dPairMetrics').innerHTML = (triangulation.perCameraPair || []).map(pair => { const status = pair.sharedPointCount >= 20 && pair.triangulationAngleDeg?.median >= 2 ? 'pass' : pair.sharedPointCount >= 8 && pair.triangulationAngleDeg?.median >= 1 ? 'warn' : 'fail'; return `<tr><td>${esc(`${pair.leftCamera.toUpperCase()} ↔ ${pair.rightCamera.toUpperCase()}`)}</td><td>${Number(pair.sharedPointCount).toLocaleString()}</td><td>${metricValue(pair.triangulationAngleDeg?.median, 'deg')}</td><td>${metricValue(pair.triangulationAngleDeg?.p10, 'deg')}</td><td class="${qualityClass(status)}">${status.toUpperCase()}</td></tr>`; }).join('');
+}
+
+async function loadDynamic4dRun(runId) {
+  if (!runId) {
+    dynamic4dRunData = { run: null, audit: null, dataset: null, staticReport: null, dynamicReport: null };
+    renderDynamic4dRun();
+    return;
+  }
+  try {
+    dynamic4dRunData = await api(`/api/dynamic4d/run?run=${encodeURIComponent(runId)}`);
+    renderDynamic4dRun();
+  } catch (error) { toast(error.message); }
+}
+
+function updateDynamic4dRunActions() {
+  const unavailable = job?.state === 'running' || !$('#dynamic4dRunSelect')?.value;
+  $('#initializeDynamic4dCanonical').disabled = unavailable;
+  $('#exportDynamic4dTimeline').disabled = unavailable;
+  const qualityStatus = dynamic4dRunData?.staticReport?.triangulation?.quality?.status;
+  const qualityBlocksTraining = !qualityStatus || qualityStatus === 'rejected';
+  $('#trainDynamic4d').disabled = unavailable || (!$('#dynamic4dQualityOverride')?.checked && qualityBlocksTraining);
+  $('#trainDynamic4d').title = qualityStatus === 'ready'
+    ? 'Train the official model and export one deformable Gaussian PLY for every timestamp'
+    : qualityStatus === 'warning'
+      ? 'COLMAP has non-blocking quality warnings; training is allowed'
+      : 'COLMAP is REJECTED, or unavailable. Enable TRAIN ANYWAY only for a diagnostic run';
+}
+
+async function loadDynamic4dState(preferredRunId = $('#dynamic4dRunSelect')?.value || null) {
+  try {
+    dynamic4dData = await api('/api/dynamic4d');
+    const sessions = dynamic4dData.sessions || [];
+    const dynamicSelect = $('#dynamic4dDynamicSession');
+    const previousSession = dynamicSelect.value;
+    const dynamicSessions = sessions.filter(session => !/^empty-rig(?:-|$)/i.test(session.session));
+    dynamicSelect.innerHTML = dynamicSessions.length
+      ? dynamicSessions.map(session => `<option value="${esc(session.session)}">${esc(session.session)} / ${session.frameCount} ${session.frameCount === 1 ? 'FRAME' : 'FRAMES'}</option>`).join('')
+      : '<option value="">NO TRANSFERRED SESSION</option>';
+    if (dynamicSessions.some(session => session.session === previousSession)) dynamicSelect.value = previousSession;
+    renderDynamic4dCameraSelection();
+    const calibrationSelect = $('#dynamic4dCalibration');
+    const previousCalibration = calibrationSelect.value || $('#splatCalibrationSession').value;
+    const profiles = dynamic4dData.calibrationProfiles || [];
+    calibrationSelect.innerHTML = profiles.length
+      ? profiles.map(profile => `<option value="${esc(profile.id)}">${esc(profile.id)} / ${esc(String(profile.summary?.status || '').toUpperCase())}</option>`).join('')
+      : '<option value="">NO TAG0 CALIBRATION</option>';
+    if (profiles.some(profile => profile.id === previousCalibration)) calibrationSelect.value = previousCalibration;
+
+    const runSelect = $('#dynamic4dRunSelect');
+    const runs = (dynamic4dData.runs || []).filter(run => run.pipeline === 'full-scene-4dgs');
+    runSelect.innerHTML = runs.length
+      ? runs.map(run => `<option value="${esc(run.runId)}">${esc(run.dynamicSession || run.runId)} / ${run.dynamicStale ? 'RETRAIN REQUIRED' : run.hasDynamic ? 'OFFICIAL HEXPLANE' : run.hasStatic ? 'COLMAP READY' : run.hasDataset ? 'RGB READY' : String(run.status).toUpperCase()}</option>`).join('')
+      : '<option value="">NO PREPARED RUN</option>';
+    runSelect.disabled = !runs.length;
+    const selectedRunId = runs.some(run => run.runId === preferredRunId) ? preferredRunId : runs[0]?.runId;
+    if (selectedRunId) runSelect.value = selectedRunId;
+    updateDynamic4dRunActions();
+    await loadDynamic4dRun(selectedRunId || '');
+  } catch (error) { toast(error.message); }
+}
+
+function dynamic4dRequest(command) {
+  return {
+    command,
+    runId: ['static', 'dynamic', 'export'].includes(command) ? $('#dynamic4dRunSelect').value || null : null,
+    dynamicSession: $('#dynamic4dDynamicSession').value,
+    calibrationSessionId: $('#dynamic4dCalibration').value,
+    excludedCameraIds: $$('#dynamic4dCameraSelection input:not(:checked)').map(input => input.value),
+    maximumFrameSpreadMs: Number($('#dynamic4dSyncLimit').value),
+    canonicalFrameIndex: Number($('#dynamic4dCanonicalFrame').value),
+    validationCameraId: $('#dynamic4dValidationCamera').value,
+    holdOutValidationCamera: $('#dynamic4dHoldOutValidation').checked,
+    minimumTriangulatedPoints: Number($('#dynamic4dMinimumPoints').value),
+    dynamicIterations: Number($('#dynamic4dIterations').value),
+    dynamicDownscale: Number($('#dynamic4dDownscale').value)
+    , qualityOverride: $('#dynamic4dQualityOverride').checked
+  };
+}
+
+async function runDynamic4d(command) {
+  try {
+    job = await api('/api/dynamic4d/run', { method: 'POST', body: JSON.stringify(dynamic4dRequest(command)) });
+    renderJob();
+    $('#dynamic4dState').textContent = 'RUNNING';
+    toast(command === 'prepare' ? 'FULL-SCENE DATASET PREPARATION STARTED' : command === 'static' ? 'COLMAP TEMPORAL EXPORT STARTED' : command === 'dynamic' ? 'OFFICIAL HUST 4DGAUSSIANS TRAINING STARTED' : 'DATASET AUDIT STARTED');
+  } catch (error) { toast(error.message); }
+}
+
+function skeletonFrameStats(frame) {
+  const joints = Object.values(frame?.joints || {});
+  const average = key => joints.length ? joints.reduce((sum, joint) => sum + Number(joint[key] || 0), 0) / joints.length : 0;
+  return { joints: joints.length, error: average('reprojectionErrorPx'), support: average('inlierCount') };
+}
+
+function showSkeletonFrame(index) {
+  const frames = skeletonData.frames || [];
+  if (!frames.length) return;
+  skeletonIndex = Math.max(0, Math.min(Number(index) || 0, frames.length - 1));
+  const frame = skeletonViewer?.setFrame(skeletonIndex) || frames[skeletonIndex];
+  const stats = skeletonFrameStats(frame);
+  $('#skeletonTimeline').value = skeletonIndex;
+  $('#skeletonFrameLabel').textContent = `FRAME ${String(skeletonIndex + 1).padStart(3, '0')} / ${String(frames.length).padStart(3, '0')}`;
+  $('#skeletonJointCount').textContent = `${stats.joints} / 17`;
+  $('#skeletonError').textContent = stats.joints ? `${stats.error.toFixed(2)} PX` : '- PX';
+  $('#skeletonSupport').textContent = stats.joints ? `${stats.support.toFixed(2)} VIEWS` : '- VIEWS';
+  $('#skeletonSourceFrame').textContent = frame?.sourceFrameIndex == null ? '-' : String(frame.sourceFrameIndex).padStart(6, '0');
+}
+
+async function loadSkeletonRun(runId) {
+  if (!runId) return;
+  skeletonPlaying = false;
+  clearTimeout(skeletonTimer);
+  $('#skeletonPlay').textContent = 'PLAY';
+  $('#skeletonViewerEmpty').classList.remove('hidden');
+  $('#skeletonViewerEmpty').textContent = 'LOADING TRIANGULATED SKELETON';
+  try {
+    skeletonData = await api(`/api/human4d/skeletons?run=${encodeURIComponent(runId)}`);
+    if (!skeletonViewer) skeletonViewer = new window.SkeletonViewer($('#skeletonCanvas'));
+    await skeletonViewer.load(skeletonData);
+    skeletonIndex = 0;
+    $('#skeletonTimeline').max = Math.max(0, skeletonData.frames.length - 1);
+    $('#skeletonViewerEmpty').classList.toggle('hidden', Boolean(skeletonData.frames.length));
+    showSkeletonFrame(0);
+    const run = skeletonRuns.find(item => item.runId === runId);
+    if (run?.stages?.body?.status === 'complete') await loadBodyRun(runId);
+    else {
+      skeletonViewer.clearBody();
+      bodyVisible = false;
+      $('#toggleBodyMesh').disabled = true;
+      $('#toggleBodyMesh').textContent = 'SHOW BODY';
+      $('#bodyFitError').textContent = 'NOT FIT';
+    }
+  } catch (error) {
+    $('#skeletonViewerEmpty').textContent = error.message;
+    toast(error.message);
+  }
+}
+
+async function loadBodyRun(runId) {
+  const metadata = await api(`/api/human4d/body-metadata?run=${encodeURIComponent(runId)}`);
+  $('#skeletonViewerEmpty').classList.remove('hidden');
+  $('#skeletonViewerEmpty').textContent = 'LOADING FITTED BODY MESH';
+  await skeletonViewer.loadBody(metadata, runId);
+  bodyVisible = true;
+  $('#toggleBodyMesh').disabled = false;
+  $('#toggleBodyMesh').textContent = 'HIDE BODY';
+  $('#bodyFitError').textContent = `${(Number(metadata.metrics?.meanJointErrorM || 0) * 100).toFixed(2)} CM`;
+  $('#skeletonViewerEmpty').classList.add('hidden');
+}
+
+async function fitAnnyBody() {
+  const runId = $('#skeletonRunSelect').value;
+  if (!runId) return toast('SELECT A TRIANGULATED HUMAN4D RUN');
+  try {
+    job = await api('/api/human4d/body', { method: 'POST', body: JSON.stringify({ runId }) });
+    renderJob();
+    toast('ANNY BODY FIT STARTED');
+  } catch (error) { toast(error.message); }
+}
+
+function toggleBodyMesh() {
+  bodyVisible = !bodyVisible;
+  skeletonViewer?.setBodyVisible(bodyVisible);
+  $('#toggleBodyMesh').textContent = bodyVisible ? 'HIDE BODY' : 'SHOW BODY';
+}
+
+function advanceSkeleton() {
+  if (!skeletonPlaying) return;
+  const frames = skeletonData.frames || [];
+  if (!frames.length) return toggleSkeletonPlayback();
+  showSkeletonFrame((skeletonIndex + 1) % frames.length);
+  skeletonTimer = setTimeout(advanceSkeleton, 1000 / Number(cfg?.frameRate || 30));
+}
+
+function toggleSkeletonPlayback() {
+  skeletonPlaying = !skeletonPlaying;
+  $('#skeletonPlay').textContent = skeletonPlaying ? 'PAUSE' : 'PLAY';
+  clearTimeout(skeletonTimer);
+  if (skeletonPlaying) advanceSkeleton();
 }
 
 function switchDeviceTab(id) {
@@ -1477,8 +1821,10 @@ function renderJob() {
   $('#dialogProcessLogs').scrollTop = $('#dialogProcessLogs').scrollHeight;
   $('.capture-status').classList.toggle('complete', job.state === 'complete');
   $('.capture-status').classList.toggle('failed', job.state === 'failed');
-  $$('#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn').forEach(button => { button.disabled = job.state === 'running'; });
+  $$('#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn,#prepareDynamic4d,#initializeDynamic4dCanonical,#trainDynamic4d,#exportDynamic4dTimeline').forEach(button => { button.disabled = job.state === 'running'; });
+  updateDynamic4dRunActions();
   $('#stopBtn').disabled = job.state !== 'running';
+  if (job.mode === 'dynamic4d') $('#dynamic4dState').textContent = job.state.toUpperCase();
   initPipeline(job.workflow);
   renderCaptureMetrics();
   renderCalibrationView();
@@ -1489,12 +1835,16 @@ function renderJob() {
   renderElapsed();
 }
 
-function resizeCanvas() { viewer?.resize(); }
+function resizeCanvas() { viewer?.resize(); pointViewer?.resize(); cudaViewer?.resize(); }
 function playbackTime(index) {
   const seconds = index / Number(cfg?.frameRate || 30);
   const minutes = Math.floor(seconds / 60);
   const rest = seconds - minutes * 60;
   return `${String(minutes).padStart(2, '0')}:${rest.toFixed(3).padStart(6, '0')}`;
+}
+
+function playbackFrameDurationMs() {
+  return 1000 / Math.max(1, Number(cfg?.frameRate || 30));
 }
 
 async function loadPlaybackSession(session) {
@@ -1529,7 +1879,7 @@ async function refreshPlaybackSessions(preferredSession) {
     playbackSessions = data.sessions || [];
     const select = $('#splatSession');
     const previous = preferredSession || select.value;
-    select.innerHTML = playbackSessions.map(item => `<option value="${esc(item.session)}">${esc(item.session)} / ${item.available}/${item.total} frames</option>`).join('');
+    select.innerHTML = playbackSessions.map(item => `<option value="${esc(item.session)}">${esc(item.label || item.session)} / ${item.available}/${item.total} frames</option>`).join('');
     if (!playbackSessions.length) {
       playbackData = { session: null, frames: [] };
       select.innerHTML = '<option value="">NO SPLAT SESSIONS FOUND</option>';
@@ -1573,14 +1923,36 @@ async function showPlaybackFrame(index) {
   $('#timeline').value = playbackIndex;
   $('#currentTime').textContent = playbackTime(playbackIndex);
   $('#playbackScene').textContent = `${playbackData.session} / FRAME ${String(frame.index + 1).padStart(6, '0')} / ${String(playbackData.total || frames.length).padStart(6, '0')}`;
-  $('#playbackStatus').textContent = 'LOADING GAUSSIAN PLY';
+  const pointCloudMode = frame.viewerMode === 'point-cloud';
+  const cudaMode = frame.viewerMode === 'cuda';
+  if (pointCloudMode && !pointViewer) {
+    pointViewer = new PointCloudViewer($('#splatCanvas'));
+    pointViewer.setUpAxis($('#sceneUpAxis').value);
+  }
+  if (cudaMode && !cudaViewer) cudaViewer = new CudaSplatViewer($('#splatCanvas'));
+  viewer.setVisible(!pointCloudMode && !cudaMode);
+  pointViewer?.setVisible(pointCloudMode);
+  cudaViewer?.setVisible(cudaMode);
+  activePlaybackViewer = pointCloudMode ? pointViewer : cudaMode ? cudaViewer : viewer;
+  $('#playbackStatus').textContent = pointCloudMode ? 'LOADING COLMAP DIAGNOSTIC' : cudaMode ? 'RENDERING OFFICIAL CUDA FRAME' : 'LOADING GAUSSIAN PLY';
   player.classList.add('loading');
   try {
-    const applied = await viewer.load(frame.url);
+    const applied = await activePlaybackViewer.load(frame.url, {
+      sceneKey: playbackData.session,
+      diagnosticUrl: frame.diagnosticUrl,
+      run: frame.runId,
+      iterations: frame.iterations,
+      time: frame.time,
+      // DA3 predicts its Gaussian field in the source camera's +Z direction.
+      viewSide: String(playbackData.session || '').startsWith('dynamic:') ? 1 : -1
+    });
     if (!applied) return;
     $('#viewerEmpty').classList.add('hidden');
-    $('#playbackStatus').textContent = `${viewer.count.toLocaleString()} GAUSSIANS${frame.groupedLeaderNs == null ? '' : ` / LEADER ${frame.groupedLeaderNs}`}`;
-    viewer.prefetch(frames[playbackIndex + 1]?.url);
+    $('#playbackStatus').textContent = pointCloudMode
+      ? `${activePlaybackViewer.count.toLocaleString()} TRIANGULATED POINTS / ${activePlaybackViewer.cameraCount} FIXED CAMERAS${activePlaybackViewer.metrics ? ` / ${Number(activePlaybackViewer.metrics.meanReprojectionErrorPx).toFixed(2)} PX RMS` : ' / LEGACY INIT'}`
+      : cudaMode ? `${activePlaybackViewer.count.toLocaleString()} GAUSSIANS / OFFICIAL CUDA / FREE VIEW`
+      : `${activePlaybackViewer.count.toLocaleString()} GAUSSIANS${frame.groupedLeaderNs == null ? '' : ` / LEADER ${frame.groupedLeaderNs}`}`;
+    if (!pointCloudMode&&!cudaMode)viewer.prefetch(frames[playbackIndex + 1]?.url);
   } catch (error) {
     $('#viewerEmpty').classList.remove('hidden');
     $('#viewerEmpty').textContent = error.message;
@@ -1597,8 +1969,13 @@ async function advancePlayback() {
     $('#playBtn').textContent = 'PLAY';
     return;
   }
-  await showPlaybackFrame(playbackIndex + 1);
-  if (playing) playbackTimer = setTimeout(advancePlayback, 125);
+  const elapsedFrames = Math.floor((performance.now() - playbackStartedAt) / playbackFrameDurationMs());
+  const nextIndex = Math.max(playbackIndex + 1, playbackStartIndex + elapsedFrames);
+  await showPlaybackFrame(Math.min(nextIndex, playbackData.frames.length - 1));
+  if (playing) {
+    const dueAt = playbackStartedAt + (playbackIndex - playbackStartIndex + 1) * playbackFrameDurationMs();
+    playbackTimer = setTimeout(advancePlayback, Math.max(0, dueAt - performance.now()));
+  }
 }
 
 function togglePlayback() {
@@ -1608,6 +1985,8 @@ function togglePlayback() {
   clearTimeout(playbackTimer);
   if (playing) {
     if (playbackIndex >= playbackData.frames.length - 1) playbackIndex = -1;
+    playbackStartIndex = playbackIndex + 1;
+    playbackStartedAt = performance.now();
     advancePlayback();
   }
 }
@@ -1626,6 +2005,8 @@ async function boot() {
   $$('[data-splat-tab]').forEach(button => { button.onclick = () => switchSplatTab(button.dataset.splatTab); });
   $('#settingsBtn').onclick = settings;
   $('#popoutLogBtn').onclick = popOutProcessLog;
+  $('#openParticipantPreviewBtn').onclick = openParticipantPreview;
+  $('#wakeParticipantPreviewBtn').onclick = () => wakeParticipantPreview();
   $('#closeProcessLogBtn').onclick = () => $('#processLogDialog').close();
   $('#saveSettings').onclick = save;
   $$('[data-settings-tab]').forEach(button => { button.onclick = () => switchSettingsTab(button.dataset.settingsTab); });
@@ -1661,6 +2042,14 @@ async function boot() {
   $('#splatInputFrame').onchange = renderSplatInputs;
   $('#refreshSplatInputs').onclick = () => loadSplatInputs();
   $('#captureSingleSplatFrame').onclick = () => run('capture-transfer', true, { singleFrame: true });
+  $('#refreshDynamic4d').onclick = () => loadDynamic4dState();
+  $('#prepareDynamic4d').onclick = () => runDynamic4d('prepare');
+  $('#initializeDynamic4dCanonical').onclick = () => runDynamic4d('static');
+  $('#trainDynamic4d').onclick = () => runDynamic4d('dynamic');
+  $('#exportDynamic4dTimeline').onclick = () => runDynamic4d('export');
+  $('#dynamic4dRunSelect').onchange = event => loadDynamic4dRun(event.target.value);
+  $('#dynamic4dQualityOverride').onchange = updateDynamic4dRunActions;
+  $('#dynamic4dDynamicSession').onchange = renderDynamic4dCameraSelection;
   $('#connectMidiBtn').onclick = connectMidi;
   $('#midiInput').onchange = event => bindMidiInput(event.target.value);
   $('#clearMidiMappingsBtn').onclick = () => {
@@ -1760,11 +2149,13 @@ async function boot() {
   $('#sceneUpAxis').onchange = event => {
     localStorage.setItem(SPLAT_UP_AXIS_STORAGE_KEY, event.target.value);
     viewer?.setUpAxis(event.target.value);
+    pointViewer?.setUpAxis(event.target.value);
+    cudaViewer?.setUpAxis(event.target.value);
   };
   $('#refreshSplats').onclick = () => refreshPlaybackSessions($('#splatSession').value).catch(error => toast(error.message));
   $('#playBtn').onclick = togglePlayback;
   $('#timeline').oninput = event => showPlaybackFrame(Number(event.target.value));
-  $('#resetViewBtn').onclick = () => viewer?.reset();
+  $('#resetViewBtn').onclick = () => activePlaybackViewer?.reset();
   window.onresize = resizeCanvas;
   setInterval(async () => {
     try {
@@ -1773,11 +2164,13 @@ async function boot() {
       if (job?.completedAt && job.completedAt !== lastIndexedJobCompletion) {
         lastIndexedJobCompletion = job.completedAt;
         await loadSplatInputs();
+        if (job.mode === 'dynamic4d') await loadDynamic4dState(job.runId);
       }
     } catch {}
   }, 800);
   setInterval(renderElapsed, 100);
   await loadSplatInputs();
+  await loadDynamic4dState();
   lastIndexedJobCompletion = job?.completedAt || null;
   await loadSyncReview();
   await loadCharucoState();
@@ -1800,4 +2193,8 @@ async function boot() {
   setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString('en-US', { hour12: false }); }, 1000);
 }
 
-boot().catch(error => toast(error.message));
+boot().catch(error => {
+  window.__dashboardBootError = error?.stack || error?.message || String(error);
+  console.error('Dashboard startup failed', error);
+  toast(error.message);
+});

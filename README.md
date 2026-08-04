@@ -138,6 +138,15 @@ Run the automated checks after installation:
 npm test
 ```
 
+## Full-Scene Dynamic Reconstruction
+
+The workflow in `docs/dynamic4d-pipeline.md` exports the synchronized RGB scene
+and the tag0 calibration as a standard COLMAP text model. It also writes the
+grouped temporal metadata expected by the official HUST 4DGaussians loader.
+Training is delegated to the upstream HexPlane implementation and its CUDA
+rasterizer; this repository only owns capture preparation, calibration
+conversion, dashboard orchestration, and result indexing.
+
 ### Common startup problems
 
 - `node` or `npm` is not recognized: install Node.js 20+ and reopen PowerShell.
