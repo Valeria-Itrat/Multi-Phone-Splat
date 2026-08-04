@@ -235,13 +235,23 @@ async function wakeParticipantPreview() {
   await adb(['-s', device, 'shell', 'am', 'force-stop', 'com.explab.camera']);
   await adb(['-s', device, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', 'com.explab.camera/.MainActivity'], 15000);
   await new Promise(resolve => setTimeout(resolve, 1200));
+  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+  await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', targetIp, '--timeout', '3', 'set', '--camera', cameraId, '--stream', '--capture'], { timeout:10000, windowsHide:true });
+  // CameraScope can rebuild its Camera2 session after the CLI command. Route
+  // the UDP output afterwards so the new session publishes to the preview path.
   for (let attempt = 0; attempt < 3; attempt++) {
     configureParticipantPreview();
     if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500));
   }
-  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
-  await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', targetIp, '--timeout', '3', 'set', '--camera', cameraId, '--stream', '--capture'], { timeout:10000, windowsHide:true });
-  return { ok:true, ip:targetIp, serial:device, cameraFacing:config.cameraFacing, route:PARTICIPANT_PREVIEW_ROUTE.name };
+  let streamReady = false;
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const paths = await readGatewayPaths();
+    streamReady = !!paths?.find(item => item.name === PARTICIPANT_PREVIEW_ROUTE.name)?.ready;
+    if (streamReady) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  if (!streamReady) throw new Error(`Phone ${targetIp} is awake, but its preview stream did not start`);
+  return { ok:true, streamReady:true, ip:targetIp, serial:device, cameraFacing:config.cameraFacing, route:PARTICIPANT_PREVIEW_ROUTE.name };
 }
 
 async function applyCameraFacing(facing) {
@@ -813,7 +823,9 @@ function runDynamic4d(value = {}) {
       iterations: Math.round(dynamic4dNumber(value.dynamicIterations, 15000, 100, 100000)),
       useDynamicMasks: true,
       requireDynamicMasks: Boolean(value.requireDynamicMasks),
-      dynamicMaskWeight: dynamic4dNumber(value.dynamicMaskWeight, 3, 0, 20)
+      dynamicMaskWeight: dynamic4dNumber(value.dynamicMaskWeight, 3, 0, 20),
+      checkpointInterval: 1000,
+      resumeFromCheckpoint: true
     }
   };
   const configPath = path.join(directory, 'config.json');

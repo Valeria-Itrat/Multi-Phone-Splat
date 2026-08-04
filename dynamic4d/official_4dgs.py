@@ -15,6 +15,21 @@ TIMELINE_EXPORTER = Path(__file__).resolve().parents[1] / "scripts" / "export_of
 MASKED_TRAINER = Path(__file__).resolve().parents[1] / "scripts" / "train_official_4dgs_masked.py"
 
 
+def _checkpoint_iterations(iterations: int, interval: int) -> list[int]:
+    interval = max(100, interval)
+    return [*range(interval, iterations, interval), iterations]
+
+
+def _latest_checkpoint(model_dir: Path) -> Path | None:
+    candidates: list[tuple[int, int, Path]] = []
+    pattern = re.compile(r"chkpnt_(coarse|fine)_(\d+)\.pth$")
+    for path in model_dir.glob("chkpnt_*_*.pth"):
+        match = pattern.fullmatch(path.name)
+        if match:
+            candidates.append((1 if match.group(1) == "fine" else 0, int(match.group(2)), path))
+    return max(candidates, default=(0, 0, None), key=lambda item: (item[0], item[1]))[2]
+
+
 def _validate_runtime(python: str, repository: Path) -> None:
     check = subprocess.run(
         [python, "-c", "import torch; import simple_knn._C; import diff_gaussian_rasterization"],
@@ -144,6 +159,9 @@ def train_official_4dgs(
     if options.get("requireDynamicMasks", False) and not use_masks:
         raise RuntimeError("Dynamic masks are required by this preset but are unavailable in the official dataset")
     trainer = MASKED_TRAINER if use_masks else train_script
+    checkpoint_interval = max(100, int(options.get("checkpointInterval", 1000)))
+    checkpoint_iterations = _checkpoint_iterations(iterations, checkpoint_interval)
+    resume_checkpoint = _latest_checkpoint(model_dir) if options.get("resumeFromCheckpoint", True) else None
     command = [python, str(trainer)]
     if use_masks:
         command.extend([
@@ -154,11 +172,15 @@ def train_official_4dgs(
         "-s", str(dataset_root), "--model_path", str(model_dir),
         "--expname", output_dir.parent.name, "--configs", str(config_path),
         "--test_iterations", str(iterations), "--save_iterations", str(iterations),
-        "--checkpoint_iterations", str(iterations), "--quiet",
+        "--checkpoint_iterations", *[str(value) for value in checkpoint_iterations], "--quiet",
     ])
+    if resume_checkpoint:
+        command.extend(["--start_checkpoint", str(resume_checkpoint)])
     started = time.perf_counter()
     psnr: dict[str, float] = {}
-    with log_path.open("w", encoding="utf-8") as log:
+    with log_path.open("a" if resume_checkpoint else "w", encoding="utf-8") as log:
+        if resume_checkpoint:
+            log.write(f"\nResuming official training from {resume_checkpoint}.\n")
         process = subprocess.Popen(
             command,
             cwd=repository,
@@ -201,6 +223,8 @@ def train_official_4dgs(
             "meanPixelCoverage": masks.get("meanPixelCoverage", 0.0),
             "adapter": str(MASKED_TRAINER.resolve()) if use_masks else None,
         },
+        "checkpointInterval": checkpoint_interval,
+        "resumedFromCheckpoint": str(resume_checkpoint.resolve()) if resume_checkpoint else None,
         "batchSize": 4,
         "temporalResolution": 150,
         "repository": "https://github.com/hustvl/4DGaussians",

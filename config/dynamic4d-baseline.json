@@ -29,6 +29,8 @@
     "iterations": 15000,
     "useDynamicMasks": true,
     "requireDynamicMasks": false,
-    "dynamicMaskWeight": 3.0
+    "dynamicMaskWeight": 3.0,
+    "checkpointInterval": 1000,
+    "resumeFromCheckpoint": true
   }
 }

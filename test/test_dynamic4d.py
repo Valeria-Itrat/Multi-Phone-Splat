@@ -12,9 +12,20 @@ from dynamic4d.colmap_export import _write_point_cloud_ply, export_official_4dgs
 from dynamic4d.colmap_triangulation import _quality_assessment
 from dynamic4d.full_scene import _write_sampled_ply, prepare_full_scene_dataset, read_gaussian_ply
 from dynamic4d.io import Camera, CaptureSession, FrameGroup
+from dynamic4d.official_4dgs import _checkpoint_iterations, _latest_checkpoint
 
 
 class Dynamic4dTests(unittest.TestCase):
+    def test_periodic_checkpoints_include_final_iteration(self):
+        self.assertEqual(_checkpoint_iterations(3500, 1000), [1000, 2000, 3000, 3500])
+
+    def test_latest_checkpoint_prefers_fine_stage(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for name in ("chkpnt_coarse_3000.pth", "chkpnt_fine_1000.pth", "unrelated.pth"):
+                (root / name).touch()
+            self.assertEqual(_latest_checkpoint(root).name, "chkpnt_fine_1000.pth")
+
     def test_colmap_quality_gate_rejects_bad_geometry(self):
         metrics = {
             "pointCount": 500,
