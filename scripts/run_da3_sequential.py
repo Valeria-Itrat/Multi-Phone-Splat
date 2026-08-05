@@ -133,6 +133,23 @@ def homogeneous_extrinsics(values):
     return np.concatenate([matrices, bottom], axis=1)
 
 
+def intrinsics_for_original_images(image_paths, intrinsics, processed_height: int, processed_width: int):
+    from PIL import Image
+    import numpy as np
+
+    matrices = np.asarray(intrinsics, dtype=np.float64).copy()
+    if matrices.shape != (len(image_paths), 3, 3):
+        raise ValueError(f"DA3 intrinsics must have shape N×3×3, found {matrices.shape}")
+    image_sizes = []
+    for index, image_path in enumerate(image_paths):
+        with Image.open(image_path) as image:
+            width, height = image.size
+        matrices[index, 0, :] *= width / float(processed_width)
+        matrices[index, 1, :] *= height / float(processed_height)
+        image_sizes.append([width, height])
+    return matrices, image_sizes
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run Depth-Anything-3 image inference with preprocessing forced to sequential mode."
@@ -209,6 +226,11 @@ def main() -> int:
     pose_cache = Path(args.output_root).resolve() / "da3-reference-camera-poses.json" if batch_mode else None
     if pose_cache and pose_cache.is_file() and not args.calibration_summary and not args.estimate_poses_per_frame:
         cached = load_json(pose_cache)
+        if cached.get("intrinsicsSpace") != "original-image-pixels":
+            raise ValueError(
+                f"Legacy DA3 pose cache has processed-resolution intrinsics and cannot be reused safely: {pose_cache}. "
+                "Move it aside so the reference frame can be estimated once again."
+            )
         reference_extrinsics = homogeneous_extrinsics(cached["extrinsics"])
         reference_intrinsics = np.asarray(cached["intrinsics"], dtype=np.float64)
         reference_camera_ids = cached["cameraIds"]
@@ -271,7 +293,10 @@ def main() -> int:
             if (not args.calibration_summary and not args.estimate_poses_per_frame
                     and reference_extrinsics is None):
                 reference_extrinsics = homogeneous_extrinsics(prediction.extrinsics)
-                reference_intrinsics = np.asarray(prediction.intrinsics, dtype=np.float64)
+                processed_height, processed_width = prediction.depth.shape[-2:]
+                reference_intrinsics, reference_image_sizes = intrinsics_for_original_images(
+                    image_paths, prediction.intrinsics, processed_height, processed_width
+                )
                 reference_camera_ids = camera_ids
                 metadata.update({
                     "coordinateFrame": "da3-reference-frame",
@@ -287,6 +312,9 @@ def main() -> int:
                     "cameraIds": camera_ids,
                     "extrinsics": reference_extrinsics.tolist(),
                     "intrinsics": reference_intrinsics.tolist(),
+                    "intrinsicsSpace": "original-image-pixels",
+                    "processedImageSize": [int(processed_width), int(processed_height)],
+                    "referenceImageSizes": reference_image_sizes,
                 }, indent=2), encoding="utf-8")
                 print(f"Saved fixed DA3 reference poses: {pose_cache}")
             if output_exists and not args.overwrite_existing:
