@@ -9,6 +9,8 @@
       this.playing=false;
       this.playSerial=0;
       this.sourceFps=30;
+      this.active=false;
+      this.visibilityObserver=null;
     }
 
     async api(url){
@@ -32,6 +34,11 @@
       document.querySelector('#da3ReviewReset').onclick=()=>this.viewer.reset();
       document.querySelector('#da3ReviewTimeline').oninput=event=>{this.pause();this.show(Number(event.target.value));};
       document.querySelector('#da3ReviewUp').onchange=event=>this.viewer.setUpAxis(event.target.value);
+      this.visibilityObserver=new MutationObserver(()=>this.syncVisibility());
+      this.visibilityObserver.observe(document.querySelector('#da3Review'),{attributes:true,attributeFilter:['class']});
+      this.visibilityObserver.observe(document.querySelector('#splat'),{attributes:true,attributeFilter:['class']});
+      document.addEventListener('visibilitychange',()=>this.syncVisibility());
+      this.syncVisibility();
       try{this.sourceFps=Math.max(1,Number((await this.api('/api/config')).frameRate)||30);}catch{}
       await this.refresh();
     }
@@ -72,6 +79,7 @@
     }
 
     async show(index){
+      if(!this.active)return false;
       const frames=this.data.frames||[];
       if(!frames.length)return false;
       const target=Math.max(0,Math.min(Number(index)||0,frames.length-1));
@@ -134,6 +142,20 @@
       return `${String(Math.floor(seconds/60)).padStart(2,'0')}:${(seconds%60).toFixed(3).padStart(6,'0')}`;
     }
     resize(){this.viewer?.resize();}
+    syncVisibility(){
+      const active=!document.hidden&&document.querySelector('#splat')?.classList.contains('active')
+        &&document.querySelector('#da3Review')?.classList.contains('active');
+      if(active===this.active)return;
+      this.active=active;
+      if(!active){
+        this.pause();
+        this.viewer?.release();
+        const status=document.querySelector('#da3ReviewStatus');
+        if(status)status.textContent='BUFFER RELEASED / VIEWER INACTIVE';
+      }else if(this.data.frames.length&&!this.viewer.count){
+        this.show(this.index);
+      }
+    }
     escape(value){return String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));}
   }
   window.Da3ReviewController=Da3ReviewController;

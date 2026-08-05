@@ -259,6 +259,19 @@
       }
       this.prefetchedUrls.clear();
     }
+
+    async release(){
+      this.clearPrefetch();
+      ++this.requestSerial;
+      if(this.loadingPromise){try{await this.loadingPromise}catch{}}
+      if(this.viewer){
+        const sceneCount=this.viewer.getSceneCount();
+        if(sceneCount)await this.viewer.removeSplatScenes(Array.from({length:sceneCount},(_,index)=>index),false);
+      }
+      this.currentUrl=null;
+      this.sceneKey=null;
+      this.count=0;
+    }
   }
 
   window.SplatViewer=SplatViewer;
