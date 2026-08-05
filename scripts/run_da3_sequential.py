@@ -236,13 +236,20 @@ def main() -> int:
                 image_paths = [str(path) for path in selected_paths]
                 camera_ids = [camera_id_from_path(path) for path in selected_paths]
                 reuse_reference = reference_extrinsics is not None and not args.estimate_poses_per_frame
-                if reuse_reference and camera_ids != reference_camera_ids:
-                    raise ValueError(
-                        "Every frame must contain the same cameras in the same order when reusing DA3 poses: "
-                        f"expected {reference_camera_ids}, found {camera_ids} in {image_dir.name}"
-                    )
-                extrinsics = reference_extrinsics if reuse_reference else None
-                intrinsics = reference_intrinsics if reuse_reference else None
+                if reuse_reference:
+                    unknown = [camera_id for camera_id in camera_ids if camera_id not in reference_camera_ids]
+                    if unknown:
+                        raise ValueError(
+                            f"Frame {image_dir.name} contains cameras absent from the DA3 pose reference: {unknown}"
+                        )
+                    reference_indexes = [reference_camera_ids.index(camera_id) for camera_id in camera_ids]
+                    extrinsics = reference_extrinsics[reference_indexes]
+                    intrinsics = reference_intrinsics[reference_indexes]
+                    missing_reference = [camera_id for camera_id in reference_camera_ids if camera_id not in camera_ids]
+                    if missing_reference:
+                        print(f"Using fixed-pose subset; missing cameras: {', '.join(missing_reference)}")
+                else:
+                    extrinsics = intrinsics = None
                 metadata = {
                     "schemaVersion": 1, "calibrationSummary": None,
                     "coordinateFrame": "da3-reference-frame" if reuse_reference else "da3-estimated",
