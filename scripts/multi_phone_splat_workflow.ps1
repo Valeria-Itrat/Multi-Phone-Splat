@@ -625,19 +625,14 @@ if (-not $SkipDa3) {
                 "--output-dir", $frameSplatDir,
                 "--process-res", "$Da3ProcessRes",
                 "--process-res-method", $Da3ProcessResMethod,
-                "--gs-video-quality", $Da3VideoQuality,
                 "--ref-view-strategy", $Da3RefViewStrategy
             )
-            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
-                $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
-                $da3Args += @("--calibration-summary", $calibrationPath)
-                Write-Host "DA3 calibrated cameras: $calibrationPath"
+            if ([string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+                throw "DA3 PLY generation requires -CalibrationSummary with camera poses and intrinsics"
             }
-            if (-not [string]::IsNullOrWhiteSpace($PhotometricProfile)) {
-                $photometricPath = (Resolve-Path -LiteralPath $PhotometricProfile).Path
-                $da3Args += @("--photometric-profile", $photometricPath)
-                Write-Host "DA3 ColorChecker profile: $photometricPath"
-            }
+            $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
+            $da3Args += @("--calibration-summary", $calibrationPath)
+            Write-Host "DA3 calibrated cameras: $calibrationPath"
 
             Write-Host ""
             Write-Host "DA3 sequential> $da3Python $($da3Args -join ' ')"
