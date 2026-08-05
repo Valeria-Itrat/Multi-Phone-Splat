@@ -142,6 +142,11 @@ def main() -> int:
     )
     parser.add_argument("--camera-ids", help="Comma-separated camera IDs to include")
     parser.add_argument(
+        "--estimate-poses-per-frame",
+        action="store_true",
+        help="Estimate independent DA3 poses for every frame (unstable for temporal playback)",
+    )
+    parser.add_argument(
         "--validate-calibration-only",
         action="store_true",
         help="Prepare and validate calibrated DA3 inputs without loading the model",
@@ -184,10 +189,25 @@ def main() -> int:
 
     from depth_anything_3.services.inference_service import InferenceService
     from depth_anything_3.utils.export.gs import export_to_gs_ply
+    import numpy as np
     service = None if args.validate_calibration_only else InferenceService(args.model_dir, args.device)
+    reference_extrinsics = reference_intrinsics = None
+    reference_camera_ids = None
+    pose_cache = Path(args.output_root).resolve() / "da3-reference-camera-poses.json" if batch_mode else None
+    if pose_cache and pose_cache.is_file() and not args.calibration_summary and not args.estimate_poses_per_frame:
+        cached = load_json(pose_cache)
+        reference_extrinsics = np.asarray(cached["extrinsics"], dtype=np.float64)
+        reference_intrinsics = np.asarray(cached["intrinsics"], dtype=np.float64)
+        reference_camera_ids = cached["cameraIds"]
+        print(f"Reusing cached DA3 reference poses from {pose_cache}")
     for frame_index, (image_dir, output_dir) in enumerate(frames, 1):
         print(f"DA3 frame {frame_index}/{len(frames)}: {image_dir.name}")
-        if batch_mode and not args.overwrite_existing and (output_dir / "gs_ply" / "0000.ply").is_file():
+        output_exists = (output_dir / "gs_ply" / "0000.ply").is_file()
+        needs_reference = (
+            batch_mode and not args.calibration_summary and not args.estimate_poses_per_frame
+            and reference_extrinsics is None
+        )
+        if batch_mode and not args.overwrite_existing and output_exists and not needs_reference:
             print("Existing Gaussian PLY found; skipping completed frame")
             continue
         with tempfile.TemporaryDirectory(prefix="da3-input-") as temporary_dir:
@@ -201,23 +221,57 @@ def main() -> int:
                       f"({', '.join(metadata['cameraIds'])})")
             else:
                 image_paths = [str(path) for path in selected_paths]
-                extrinsics = intrinsics = None
                 camera_ids = [camera_id_from_path(path) for path in selected_paths]
+                reuse_reference = reference_extrinsics is not None and not args.estimate_poses_per_frame
+                if reuse_reference and camera_ids != reference_camera_ids:
+                    raise ValueError(
+                        "Every frame must contain the same cameras in the same order when reusing DA3 poses: "
+                        f"expected {reference_camera_ids}, found {camera_ids} in {image_dir.name}"
+                    )
+                extrinsics = reference_extrinsics if reuse_reference else None
+                intrinsics = reference_intrinsics if reuse_reference else None
                 metadata = {
                     "schemaVersion": 1, "calibrationSummary": None,
-                    "coordinateFrame": "da3-estimated", "poseConvention": "da3-estimated",
+                    "coordinateFrame": "da3-reference-frame" if reuse_reference else "da3-estimated",
+                    "poseConvention": "worldToCamera" if reuse_reference else "da3-estimated",
+                    "poseReferenceFrame": frames[0][0].name if not args.estimate_poses_per_frame else None,
                     "cameraIds": camera_ids, "sourceImages": [str(path) for path in selected_paths],
                 }
-                print(f"DA3-estimated camera poses: {len(image_paths)} cameras ({', '.join(camera_ids)})")
+                pose_message = "fixed DA3 reference poses" if reuse_reference else "DA3-estimated camera poses"
+                print(f"{pose_message}: {len(image_paths)} cameras ({', '.join(camera_ids)})")
             if args.validate_calibration_only:
                 continue
             prediction = service.run_local_inference(
                 image_paths=image_paths, extrinsics=extrinsics, intrinsics=intrinsics,
-                align_to_input_ext_scale=bool(args.calibration_summary), export_dir=None,
+                align_to_input_ext_scale=extrinsics is not None, export_dir=None,
                 process_res=args.process_res, process_res_method=args.process_res_method,
-                use_ray_pose=not bool(args.calibration_summary),
+                use_ray_pose=extrinsics is None,
                 ref_view_strategy=args.ref_view_strategy, infer_gs=True,
             )
+            if (not args.calibration_summary and not args.estimate_poses_per_frame
+                    and reference_extrinsics is None):
+                reference_extrinsics = np.asarray(prediction.extrinsics, dtype=np.float64)
+                reference_intrinsics = np.asarray(prediction.intrinsics, dtype=np.float64)
+                reference_camera_ids = camera_ids
+                metadata.update({
+                    "coordinateFrame": "da3-reference-frame",
+                    "poseConvention": "worldToCamera",
+                    "poseReferenceFrame": image_dir.name,
+                })
+                pose_cache.parent.mkdir(parents=True, exist_ok=True)
+                pose_cache.write_text(json.dumps({
+                    "schemaVersion": 1,
+                    "coordinateFrame": "da3-reference-frame",
+                    "poseConvention": "worldToCamera",
+                    "referenceFrame": image_dir.name,
+                    "cameraIds": camera_ids,
+                    "extrinsics": reference_extrinsics.tolist(),
+                    "intrinsics": reference_intrinsics.tolist(),
+                }, indent=2), encoding="utf-8")
+                print(f"Saved fixed DA3 reference poses: {pose_cache}")
+            if output_exists and not args.overwrite_existing:
+                print("Reference poses recovered; retaining existing Gaussian PLY")
+                continue
             output_dir.mkdir(parents=True, exist_ok=True)
             export_to_gs_ply(prediction, str(output_dir))
             if not (output_dir / "gs_ply" / "0000.ply").is_file():
