@@ -66,11 +66,15 @@ def main():
     parser.add_argument("--min-views", type=int, default=2)
     parser.add_argument("--frustum-margin", type=float, default=0.10)
     parser.add_argument("--max-radius", type=float, default=3.5, help="Meters from AprilTag 0; 0 disables")
+    parser.add_argument("--center", default="0,0,0", help="Radius center as x,y,z")
     args = parser.parse_args()
 
     source = Path(args.input_ply).resolve()
     output = Path(args.output_ply).resolve() if args.output_ply else source.with_name(f"{source.stem}.pruned.ply")
     metadata = Path(args.metadata).resolve() if args.metadata else source.parent.parent / "calibrated-inputs.json"
+    center = np.asarray([float(value) for value in args.center.split(",")], dtype=np.float64)
+    if center.shape != (3,):
+        raise ValueError("--center must contain exactly x,y,z")
     if output == source:
         raise ValueError("Output must differ from input so the original remains recoverable")
     lines, offset, count, properties = read_header(source)
@@ -85,19 +89,20 @@ def main():
     opacity = 1.0 / (1.0 + np.exp(-np.asarray(vertices[:, properties.index("opacity")], dtype=np.float64)))
     keep = np.isfinite(xyz).all(axis=1) & np.isfinite(opacity) & (opacity >= args.min_opacity)
     if args.max_radius > 0:
-        keep &= np.linalg.norm(xyz, axis=1) <= args.max_radius
+        keep &= np.linalg.norm(xyz - center, axis=1) <= args.max_radius
 
-    cameras = calibrated_cameras(metadata)
-    visible_views = np.zeros(count, dtype=np.uint8)
-    for world_to_camera, intrinsic, width, height in cameras:
-        camera_xyz = xyz @ world_to_camera[:3, :3].T + world_to_camera[:3, 3]
-        depth = camera_xyz[:, 2]
-        u = intrinsic[0, 0] * camera_xyz[:, 0] / np.maximum(depth, 1e-8) + intrinsic[0, 2]
-        v = intrinsic[1, 1] * camera_xyz[:, 1] / np.maximum(depth, 1e-8) + intrinsic[1, 2]
-        margin_x, margin_y = width * args.frustum_margin, height * args.frustum_margin
-        visible_views += ((depth > 0) & (u >= -margin_x) & (u < width + margin_x) &
-                          (v >= -margin_y) & (v < height + margin_y)).astype(np.uint8)
-    keep &= visible_views >= args.min_views
+    if args.min_views > 0:
+        cameras = calibrated_cameras(metadata)
+        visible_views = np.zeros(count, dtype=np.uint8)
+        for world_to_camera, intrinsic, width, height in cameras:
+            camera_xyz = xyz @ world_to_camera[:3, :3].T + world_to_camera[:3, 3]
+            depth = camera_xyz[:, 2]
+            u = intrinsic[0, 0] * camera_xyz[:, 0] / np.maximum(depth, 1e-8) + intrinsic[0, 2]
+            v = intrinsic[1, 1] * camera_xyz[:, 1] / np.maximum(depth, 1e-8) + intrinsic[1, 2]
+            margin_x, margin_y = width * args.frustum_margin, height * args.frustum_margin
+            visible_views += ((depth > 0) & (u >= -margin_x) & (u < width + margin_x) &
+                              (v >= -margin_y) & (v < height + margin_y)).astype(np.uint8)
+        keep &= visible_views >= args.min_views
 
     kept = int(keep.sum())
     if not kept:
@@ -114,6 +119,7 @@ def main():
         "reductionPercent": round(100 * (count - kept) / count, 2),
         "minOpacity": args.min_opacity, "minViews": args.min_views,
         "frustumMargin": args.frustum_margin, "maxRadiusMeters": args.max_radius,
+        "radiusCenter": center.tolist(),
     }
     output.with_suffix(".json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report, indent=2))
