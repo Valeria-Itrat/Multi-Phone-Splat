@@ -74,6 +74,8 @@ param(
 
     [string]$CalibrationSummary = "",
 
+    [string]$Da3CameraIds = "",
+
     [string]$PhotometricProfile = "",
 
     [string]$FrameSession = "",
@@ -627,12 +629,17 @@ if (-not $SkipDa3) {
                 "--process-res-method", $Da3ProcessResMethod,
                 "--ref-view-strategy", $Da3RefViewStrategy
             )
-            if ([string]::IsNullOrWhiteSpace($CalibrationSummary)) {
-                throw "DA3 PLY generation requires -CalibrationSummary with camera poses and intrinsics"
+            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+                $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
+                $da3Args += @("--calibration-summary", $calibrationPath)
+                Write-Host "DA3 calibrated cameras: $calibrationPath"
+            } else {
+                Write-Host "DA3 will estimate camera poses"
             }
-            $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
-            $da3Args += @("--calibration-summary", $calibrationPath)
-            Write-Host "DA3 calibrated cameras: $calibrationPath"
+            if (-not [string]::IsNullOrWhiteSpace($Da3CameraIds)) {
+                $da3Args += @("--camera-ids", $Da3CameraIds)
+                Write-Host "DA3 selected cameras: $Da3CameraIds"
+            }
 
             Write-Host ""
             Write-Host "DA3 sequential> $da3Python $($da3Args -join ' ')"

@@ -21,7 +21,7 @@ def camera_id_from_path(path: Path) -> str:
     return match.group(1).lower()
 
 
-def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: Path):
+def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: Path, selected_camera_ids=None):
     import cv2
     import numpy as np
 
@@ -40,6 +40,9 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
         path for path in image_dir.iterdir()
         if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
     )
+    if selected_camera_ids:
+        selected = set(selected_camera_ids)
+        image_paths = [path for path in image_paths if camera_id_from_path(path) in selected]
     if len(image_paths) < 2:
         raise ValueError(f"At least two calibrated camera images are required in {image_dir}")
 
@@ -101,6 +104,22 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
     return prepared_paths, np.stack(camera_extrinsics), np.stack(camera_matrices), metadata
 
 
+def select_images(image_dir: Path, selected_camera_ids):
+    image_paths = sorted(
+        path for path in image_dir.iterdir()
+        if path.is_file() and path.suffix.lower() in IMAGE_SUFFIXES
+    )
+    if selected_camera_ids:
+        selected = set(selected_camera_ids)
+        image_paths = [path for path in image_paths if camera_id_from_path(path) in selected]
+        missing = selected - {camera_id_from_path(path) for path in image_paths}
+        if missing:
+            raise ValueError(f"Selected cameras not found in frame: {', '.join(sorted(missing))}")
+    if len(image_paths) < 2:
+        raise ValueError("DA3 Gaussian inference requires at least two selected cameras")
+    return image_paths
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run Depth-Anything-3 image inference with preprocessing forced to sequential mode."
@@ -114,15 +133,17 @@ def main() -> int:
     parser.add_argument("--ref-view-strategy", default="saddle_balanced")
     parser.add_argument("--device", default="cuda")
     parser.add_argument(
-        "--calibration-summary", required=True,
+        "--calibration-summary",
         help="Calibration summary whose intrinsics and tag0-relative extrinsics condition DA3",
     )
+    parser.add_argument("--camera-ids", help="Comma-separated camera IDs to include")
     parser.add_argument(
         "--validate-calibration-only",
         action="store_true",
         help="Prepare and validate calibrated DA3 inputs without loading the model",
     )
     args = parser.parse_args()
+    selected_camera_ids = [item.strip().lower() for item in (args.camera_ids or "").split(",") if item.strip()]
 
     da3_root = Path(args.da3_root)
     sys.path.insert(0, str(da3_root / "src"))
@@ -142,16 +163,26 @@ def main() -> int:
 
     input_processor.parallel_execution = sequential_parallel_execution
 
-    with tempfile.TemporaryDirectory(prefix="da3-calibrated-") as temporary_dir:
-        image_paths, extrinsics, intrinsics, metadata = prepare_calibrated_inputs(
-            Path(args.image_dir).resolve(),
-            Path(args.calibration_summary).resolve(),
-            Path(temporary_dir),
-        )
-        print(
-            f"Calibrated DA3 input: {len(image_paths)} cameras in "
-            f"{metadata['coordinateFrame']} ({', '.join(metadata['cameraIds'])})"
-        )
+    with tempfile.TemporaryDirectory(prefix="da3-input-") as temporary_dir:
+        image_dir = Path(args.image_dir).resolve()
+        selected_paths = select_images(image_dir, selected_camera_ids)
+        if args.calibration_summary:
+            image_paths, extrinsics, intrinsics, metadata = prepare_calibrated_inputs(
+                image_dir, Path(args.calibration_summary).resolve(), Path(temporary_dir) / "undistorted",
+                selected_camera_ids,
+            )
+            print(f"Calibrated DA3 input: {len(image_paths)} cameras in {metadata['coordinateFrame']} "
+                  f"({', '.join(metadata['cameraIds'])})")
+        else:
+            image_paths = [str(path) for path in selected_paths]
+            extrinsics = intrinsics = None
+            camera_ids = [camera_id_from_path(path) for path in selected_paths]
+            metadata = {
+                "schemaVersion": 1, "calibrationSummary": None,
+                "coordinateFrame": "da3-estimated", "poseConvention": "da3-estimated",
+                "cameraIds": camera_ids, "sourceImages": [str(path) for path in selected_paths],
+            }
+            print(f"DA3-estimated camera poses: {len(image_paths)} cameras ({', '.join(camera_ids)})")
         if args.validate_calibration_only:
             return 0
 
@@ -162,13 +193,13 @@ def main() -> int:
             image_paths=image_paths,
             extrinsics=extrinsics,
             intrinsics=intrinsics,
-            align_to_input_ext_scale=True,
+            align_to_input_ext_scale=bool(args.calibration_summary),
             export_dir=None,
             model_dir=args.model_dir,
             device=args.device,
             process_res=args.process_res,
             process_res_method=args.process_res_method,
-            use_ray_pose=False,
+            use_ray_pose=not bool(args.calibration_summary),
             ref_view_strategy=args.ref_view_strategy,
             infer_gs=True,
         )
