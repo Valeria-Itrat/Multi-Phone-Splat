@@ -21,7 +21,7 @@
     async initialize(){
       if(this.initialized){this.resize();return;}
       this.initialized=true;
-      this.viewer=new window.SplatViewer(document.querySelector('#da3ReviewCanvas'),{transitionMs:320});
+      this.viewer=new window.SplatViewer(document.querySelector('#da3ReviewCanvas'),{transitionMs:320,prefetchLimit:10});
       this.viewer.setUpAxis(document.querySelector('#da3ReviewUp').value);
       this.viewer.setDensity(1.35);
       document.querySelector('#da3ReviewSession').onchange=event=>this.loadSession(event.target.value);
@@ -56,6 +56,7 @@
 
     async loadSession(session){
       this.pause();
+      this.viewer.clearPrefetch();
       document.querySelector('#da3ReviewStatus').textContent='LOADING TIMELINE';
       this.data=await this.api(`/api/playback-frames?session=${encodeURIComponent(session)}`);
       this.index=0;
@@ -96,7 +97,7 @@
       document.querySelector('#da3ReviewScene').textContent=`${this.data.sourceSession||this.data.session} / FRAME ${String((frame.index??target)+1).padStart(6,'0')}`;
       status.textContent=`${this.viewer.count.toLocaleString()} GAUSSIANS / CAMERA + WORLD LOCKED / FRAME READY`;
       document.querySelector('#da3ReviewEmpty').classList.add('hidden');
-      for(let offset=1;offset<=6;offset++)this.viewer.prefetch(frames[target+offset]?.url);
+      for(let offset=1;offset<=10;offset++)this.viewer.prefetch(frames[target+offset]?.url);
       return true;
     }
 

@@ -20,7 +20,8 @@
       this.GaussianSplats3D=null;
       this.initializePromise=null;
       this.started=false;
-      this.prefetchedUrls=new Set();
+      this.prefetchedUrls=new Map();
+      this.prefetchLimit=Math.max(2,Number(options.prefetchLimit)||10);
       this.transitionMs=Math.max(80,Number(options.transitionMs)||120);
     }
 
@@ -84,12 +85,14 @@
     async loadScene(url,request,preserveView,nextSceneKey,options){
       await this.initialize();
       if(request!==this.requestSerial)return false;
+      const bufferedUrl=await this.bufferedUrl(url);
+      if(request!==this.requestSerial)return false;
       const hadScene=this.viewer.getSceneCount()>0;
       if(hadScene&&!preserveView)await this.viewer.removeSplatScenes([0],false);
       // Keep the previous time sample visible while the next PLY is decoded and
       // uploaded, but only within one timeline. Switching checkpoints releases
       // the previous model first so two large reconstructions never share VRAM.
-      await this.viewer.addSplatScene(url,{
+      await this.viewer.addSplatScene(bufferedUrl,{
         format:this.GaussianSplats3D.SceneFormat.Ply,
         progressiveLoad:false,
         showLoadingUI:false,
@@ -212,12 +215,49 @@
     }
 
     prefetch(url){
-      if(!url||this.prefetchedUrls.has(url))return;
-      this.prefetchedUrls.add(url);
-      fetch(url,{cache:'force-cache'}).then(response=>{
+      if(!url||this.prefetchedUrls.has(url))return this.prefetchedUrls.get(url)?.promise;
+      const entry={objectUrl:null,promise:null,cancelled:false};
+      entry.promise=fetch(url,{cache:'force-cache'}).then(response=>{
         if(!response.ok)throw new Error(`PLY prefetch failed (${response.status})`);
         return response.arrayBuffer();
-      }).catch(()=>this.prefetchedUrls.delete(url));
+      }).then(buffer=>{
+        if(entry.cancelled)return url;
+        entry.objectUrl=URL.createObjectURL(new Blob([buffer],{type:'application/octet-stream'}));
+        this.trimPrefetch();
+        return entry.objectUrl;
+      }).catch(()=>{
+        this.prefetchedUrls.delete(url);
+        return url;
+      });
+      this.prefetchedUrls.set(url,entry);
+      this.trimPrefetch();
+      return entry.promise;
+    }
+
+    async bufferedUrl(url){
+      const entry=this.prefetchedUrls.get(url);
+      if(!entry)return url;
+      // Refresh insertion order so the frame being displayed is not evicted.
+      this.prefetchedUrls.delete(url);
+      this.prefetchedUrls.set(url,entry);
+      try{return entry.objectUrl||await entry.promise}catch{return url}
+    }
+
+    trimPrefetch(){
+      while(this.prefetchedUrls.size>this.prefetchLimit){
+        const [url,entry]=this.prefetchedUrls.entries().next().value;
+        this.prefetchedUrls.delete(url);
+        entry.cancelled=true;
+        if(entry.objectUrl)URL.revokeObjectURL(entry.objectUrl);
+      }
+    }
+
+    clearPrefetch(){
+      for(const entry of this.prefetchedUrls.values()){
+        entry.cancelled=true;
+        if(entry.objectUrl)URL.revokeObjectURL(entry.objectUrl);
+      }
+      this.prefetchedUrls.clear();
     }
   }
 
