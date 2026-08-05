@@ -79,7 +79,11 @@
       status.textContent=target===this.index?'LOADING FRAME':'BUFFERING + CROSS-FADING NEXT FRAME';
       const applied=await this.viewer.load(frame.url,{
         sceneKey:this.data.session,
-        transform:frame.transform,
+        // DA3 frames generated with the capture poses already share the same
+        // coordinate system. Bounds-based per-frame stabilization follows the
+        // moving subject and makes the whole world appear to move under a
+        // stationary free-view camera, so keep the canonical transform fixed.
+        transform:{position:[0,0,0],rotation:[0,0,0,1],scale:[1,1,1]},
         canonicalCenter:this.data.canonicalCenter,
         canonicalExtent:this.data.canonicalExtent,
         viewSide:-1
@@ -90,7 +94,7 @@
       document.querySelector('#da3ReviewTime').textContent=this.time(frame.index??target);
       document.querySelector('#da3ReviewFrame').textContent=`${target+1} / ${frames.length}`;
       document.querySelector('#da3ReviewScene').textContent=`${this.data.sourceSession||this.data.session} / FRAME ${String((frame.index??target)+1).padStart(6,'0')}`;
-      status.textContent=`${this.viewer.count.toLocaleString()} GAUSSIANS / FREE VIEW LOCKED / FRAME READY`;
+      status.textContent=`${this.viewer.count.toLocaleString()} GAUSSIANS / CAMERA + WORLD LOCKED / FRAME READY`;
       document.querySelector('#da3ReviewEmpty').classList.add('hidden');
       for(let offset=1;offset<=6;offset++)this.viewer.prefetch(frames[target+offset]?.url);
       return true;
