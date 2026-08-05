@@ -120,6 +120,19 @@ def select_images(image_dir: Path, selected_camera_ids):
     return image_paths
 
 
+def homogeneous_extrinsics(values):
+    import numpy as np
+
+    matrices = np.asarray(values, dtype=np.float64)
+    if matrices.ndim != 3 or matrices.shape[1:] not in ((3, 4), (4, 4)):
+        raise ValueError(f"DA3 extrinsics must have shape N×3×4 or N×4×4, found {matrices.shape}")
+    if matrices.shape[1:] == (4, 4):
+        return matrices
+    bottom = np.zeros((matrices.shape[0], 1, 4), dtype=matrices.dtype)
+    bottom[:, 0, 3] = 1.0
+    return np.concatenate([matrices, bottom], axis=1)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run Depth-Anything-3 image inference with preprocessing forced to sequential mode."
@@ -196,7 +209,7 @@ def main() -> int:
     pose_cache = Path(args.output_root).resolve() / "da3-reference-camera-poses.json" if batch_mode else None
     if pose_cache and pose_cache.is_file() and not args.calibration_summary and not args.estimate_poses_per_frame:
         cached = load_json(pose_cache)
-        reference_extrinsics = np.asarray(cached["extrinsics"], dtype=np.float64)
+        reference_extrinsics = homogeneous_extrinsics(cached["extrinsics"])
         reference_intrinsics = np.asarray(cached["intrinsics"], dtype=np.float64)
         reference_camera_ids = cached["cameraIds"]
         print(f"Reusing cached DA3 reference poses from {pose_cache}")
@@ -250,7 +263,7 @@ def main() -> int:
             )
             if (not args.calibration_summary and not args.estimate_poses_per_frame
                     and reference_extrinsics is None):
-                reference_extrinsics = np.asarray(prediction.extrinsics, dtype=np.float64)
+                reference_extrinsics = homogeneous_extrinsics(prediction.extrinsics)
                 reference_intrinsics = np.asarray(prediction.intrinsics, dtype=np.float64)
                 reference_camera_ids = camera_ids
                 metadata.update({
