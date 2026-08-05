@@ -48,7 +48,7 @@ Recalibration results are pose candidates and do not alter reconstruction geomet
 
 In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric capture. Calibration acquisition sessions are excluded. **Frame Scope** chooses every synchronized instant in that session or one specific `frame-*` folder. **Capture + Transfer 1 Frame** creates a new synchronized one-frame input session without starting DA3; after transfer, select that session and compute it.
 
-Camera geometry is selected independently. Choose a tag0-anchored calibration profile and leave **Use Calibrated Intrinsics + Extrinsics** enabled. The dashboard passes both the selected capture data and profile to `scripts\run_da3_sequential.py`. For every chosen synchronized frame folder, the runner identifies each image by its stable `cam-N` filename, scales its intrinsic matrix to the image resolution, removes OpenCV lens distortion, and calls DA3 with `(N, 3, 3)` intrinsics and `(N, 4, 4)` metric world-to-camera extrinsics. The supplied world frame is AprilTag `0`. Disable the option to compare against DA3-estimated poses.
+Camera geometry is mandatory for the DA3 demo. Choose a tag0-anchored calibration profile; the dashboard passes both the selected capture data and profile to `scripts\run_da3_sequential.py`. For every chosen synchronized frame folder, the runner identifies each image by its stable `cam-N` filename, scales its intrinsic matrix to the image resolution, removes OpenCV lens distortion, and calls DA3 with `(N, 3, 3)` intrinsics and `(N, 4, 4)` metric world-to-camera extrinsics. The supplied world frame is AprilTag `0`. The simplified runner exports only `gs_ply/0000.ply` plus a small calibration metadata JSON—no GLB, depth visualization, video, or ColorChecker correction.
 
 Use the same physical camera/lens selection used during calibration. A changed zoom, digital crop, camera facing, or incompatible aspect ratio requires new intrinsics. A missing camera is allowed, but every image present in a frame must have solved intrinsics and extrinsics in the selected profile.
 
@@ -56,7 +56,7 @@ Use the same physical camera/lens selection used during calibration. A changed z
 
 ### Pseudo-4D DA3 demo
 
-The independent **Splat > DA3 Pseudo-4D** tab is a deliberately parallel demo path. Choose a transferred capture, select **All Frames**, keep **Use Calibrated Intrinsics + Poses** enabled, and press **Generate DA3 Pseudo-4D Splats**. This calls the existing sequential DA3 runner and writes one independent Gaussian PLY per synchronized frame under:
+The independent **Splat > DA3 Pseudo-4D** tab is a deliberately parallel demo path. Choose a transferred capture, select the mandatory Tag 0 calibration, choose **All Frames** or **Single Frame**, and press **Generate DA3 Pseudo-4D Splats**. This calls the simplified sequential DA3 runner and writes one independent Gaussian PLY per synchronized frame under:
 
 ```text
 captures/multi-phone-splat/splats/<session>/<frame>/gs_ply/0000.ply
