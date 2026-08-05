@@ -23,6 +23,8 @@
   color: #e4edf4;
   font: 10px Consolas, "SFMono-Regular", monospace;
 }
+.playback-tools input[type="range"] { width: 130px; accent-color: #e2b04f; }
+.playback-tools label > span { color: #ffd477; }
 
 .playback-tools button:disabled { cursor: wait; opacity: .5; }
 

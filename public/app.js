@@ -41,6 +41,7 @@ let midiLastTrigger = { key: null, at: 0 };
 
 const MIDI_STORAGE_KEY = 'synced-splat-midi-mappings-v1';
 const SPLAT_UP_AXIS_STORAGE_KEY = 'synced-splat-scene-up-axis-v1';
+const SPLAT_DENSITY_STORAGE_KEY = 'synced-splat-pseudo4d-density-v1';
 const MIDI_ACTIONS = [
   ['tab_devices', '01 Devices'],
   ['tab_calibSync', '01.1 Calibration'],
@@ -1916,6 +1917,8 @@ async function loadPlaybackSession(session) {
   $('#viewerEmpty').textContent = 'LOADING SPLAT SESSION';
   playbackData = await api(`/api/playback-frames?session=${encodeURIComponent(session)}`);
   $('#pseudo4dNotice').classList.toggle('hidden', !playbackData.demo);
+  $('#splatDensity').disabled = !playbackData.demo;
+  viewer?.setDensity(playbackData.demo ? Number($('#splatDensity').value) / 100 : 1);
   playbackIndex = 0;
   const frames = playbackData.frames || [];
   $('#timeline').max = Math.max(0, frames.length - 1);
@@ -2220,6 +2223,15 @@ async function boot() {
     viewer?.setUpAxis(event.target.value);
     pointViewer?.setUpAxis(event.target.value);
     cudaViewer?.setUpAxis(event.target.value);
+  };
+  const savedDensity = Math.max(90, Math.min(180, Number(localStorage.getItem(SPLAT_DENSITY_STORAGE_KEY)) || 135));
+  $('#splatDensity').value = savedDensity;
+  $('#splatDensityValue').textContent = `${savedDensity}%`;
+  $('#splatDensity').oninput = event => {
+    const density = Number(event.target.value);
+    $('#splatDensityValue').textContent = `${density}%`;
+    localStorage.setItem(SPLAT_DENSITY_STORAGE_KEY, String(density));
+    if (playbackData.demo) viewer?.setDensity(density / 100);
   };
   $('#refreshSplats').onclick = () => refreshPlaybackSessions($('#splatSession').value).catch(error => toast(error.message));
   $('#playBtn').onclick = togglePlayback;

@@ -107,8 +107,10 @@
           await new Promise(resolve=>{
             const fade=now=>{
               const amount=Math.min(1,(now-started)/120);
-              oldScene.opacity=1-amount;
-              newScene.opacity=amount;
+              // Equal-power blending keeps the volumetric field dense through
+              // the transition instead of making both samples look ghostly.
+              oldScene.opacity=Math.sqrt(1-amount);
+              newScene.opacity=Math.sqrt(amount);
               if(amount<1)requestAnimationFrame(fade);else resolve();
             };
             requestAnimationFrame(fade);
@@ -142,6 +144,12 @@
         this.viewer.controls.update();
       }
       this.reset();
+    }
+
+    setDensity(value=1){
+      const density=Math.max(.75,Math.min(2,Number(value)||1));
+      this.density=density;
+      if(this.viewer?.splatMesh)this.viewer.splatMesh.setSplatScale(density);
     }
 
     reset(){

@@ -449,6 +449,7 @@
           <div class="playback-tools">
             <label>SPLAT SESSION<select id="splatSession" aria-label="Splat session"></select></label>
             <label>SCENE UP <span class="field-help" tabindex="0" data-tooltip="World-up axis used by the free-view camera.">?</span><select id="sceneUpAxis" aria-label="Scene up direction"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y / GLTF DEFAULT</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
+            <label>DENSITY <span id="splatDensityValue">135%</span><input id="splatDensity" type="range" min="90" max="180" step="5" value="135" aria-label="Pseudo-4D splat density"></label>
             <button id="refreshSplats" title="Discover new splat sessions">REFRESH</button>
             <span class="live-readout"><i></i><b id="frameCount">0 temporal frames ready</b></span>
           </div>
@@ -666,10 +667,10 @@
   </dialog>
   <div id="toast"></div>
   <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
-  <script src="/splat-viewer.js?v=0.2.4"></script>
+  <script src="/splat-viewer.js?v=0.2.5"></script>
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
   <script src="/skeleton-viewer.js?v=0.2"></script>
-  <script src="/app.js?v=0.2.15"></script>
+  <script src="/app.js?v=0.2.16"></script>
 </body>
 </html>

@@ -74,7 +74,7 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.15/);
+  assert.match(html, /app\.js\?v=0\.2\.16/);
 });
 
 test('participant preview uses a dedicated non-rig phone and mirrors capture state', () => {
@@ -193,7 +193,7 @@ test('splat generation can use tag0 calibrated camera geometry', () => {
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {
-  assert.match(html, /splat-viewer\.js\?v=0\.2\.4/);
+  assert.match(html, /splat-viewer\.js\?v=0\.2\.5/);
   assert.match(html, /type="importmap"/);
   assert.match(html, /id="splatCanvas" class="splat-canvas-host"/);
   assert.match(html, /<script src="\/app\.js/);
@@ -217,7 +217,9 @@ test('splat review renders native Gaussian PLY outputs without converting the da
   assert.match(server, /buildStabilization/);
   assert.match(app, /canonicalCenter: playbackData\.canonicalCenter/);
   assert.match(splatViewer, /enableOptionalEffects:true/);
-  assert.match(splatViewer, /newScene\.opacity=amount/);
+  assert.match(splatViewer, /newScene\.opacity=Math\.sqrt\(amount\)/);
+  assert.match(html, /id="splatDensity"/);
+  assert.match(splatViewer, /setSplatScale\(density\)/);
 });
 
 test('ColorChecker profiles are generated per camera and optionally applied before DA3', () => {
