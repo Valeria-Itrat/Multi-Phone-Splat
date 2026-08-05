@@ -50,6 +50,8 @@ In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric cap
 
 The DA3 demo lets the operator select any subset of at least two available cameras. **My Tag 0 Calibration** scales the selected cameras' intrinsics to the image resolution, removes OpenCV lens distortion, and calls DA3 with metric world-to-camera extrinsics in the AprilTag `0` frame. **DA3 Estimated Poses** sends only the selected source images and enables DA3 ray-pose estimation, which is useful for comparing the reconstruction without custom extrinsics. The simplified runner exports only `gs_ply/0000.ply` plus a small input metadata JSON—no GLB, depth visualization, video, or ColorChecker correction.
 
+Sequence generation uses one persistent Python process and one DA3 model instance for all frames. Completed `gs_ply/0000.ply` frames are skipped when a stopped run is resumed. A selected camera missing from an individual frame produces a warning and that frame continues with the remaining selected cameras when at least two are available.
+
 Use the same physical camera/lens selection used during calibration. A changed zoom, digital crop, camera facing, or incompatible aspect ratio requires new intrinsics. A missing camera is allowed, but every image present in a frame must have solved intrinsics and extrinsics in the selected profile.
 
 **Splat Review** discovers each `gs_ply/0000.ply` output and renders its native Gaussian position, scale, rotation, opacity, and color. It does not use the `scene.glb` point-cloud preview.

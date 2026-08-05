@@ -609,42 +609,36 @@ if (-not $SkipDa3) {
         $frameImageDirs = @($frameImageDirs | Where-Object { $_.Name -eq $FrameFolder })
     }
     if ($frameImageDirs.Count -eq 0) { throw "No prepared frame folders found under $activeImageDir" }
-    foreach ($frameImageDir in $frameImageDirs) {
-        $frameSplatDir = Join-Path $activeSplatDir $frameImageDir.Name
-        New-Item -ItemType Directory -Force -Path $frameSplatDir | Out-Null
-        Write-Host "DA3 frame: $($frameImageDir.Name)"
-        if ($UseSequentialDa3) {
-            $sequentialRunner = Join-Path (Resolve-FullPath ".") "scripts\run_da3_sequential.py"
-            $da3Python = Join-Path $DepthAnythingRoot "venv\Scripts\python.exe"
-            if (-not (Test-Path -LiteralPath $da3Python)) {
-                throw "DA3 venv Python not found: $da3Python"
-            }
-
-            $da3Args = @(
-                $sequentialRunner,
-                "--da3-root", $DepthAnythingRoot,
-                "--image-dir", $frameImageDir.FullName,
-                "--output-dir", $frameSplatDir,
-                "--process-res", "$Da3ProcessRes",
-                "--process-res-method", $Da3ProcessResMethod,
-                "--ref-view-strategy", $Da3RefViewStrategy
-            )
-            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
-                $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
-                $da3Args += @("--calibration-summary", $calibrationPath)
-                Write-Host "DA3 calibrated cameras: $calibrationPath"
-            } else {
-                Write-Host "DA3 will estimate camera poses"
-            }
-            if (-not [string]::IsNullOrWhiteSpace($Da3CameraIds)) {
-                $da3Args += @("--camera-ids", $Da3CameraIds)
-                Write-Host "DA3 selected cameras: $Da3CameraIds"
-            }
-
-            Write-Host ""
-            Write-Host "DA3 sequential> $da3Python $($da3Args -join ' ')"
-            & $da3Python @da3Args
-        } else {
+    if ($UseSequentialDa3) {
+        $sequentialRunner = Join-Path (Resolve-FullPath ".") "scripts\run_da3_sequential.py"
+        $da3Python = Join-Path $DepthAnythingRoot "venv\Scripts\python.exe"
+        if (-not (Test-Path -LiteralPath $da3Python)) { throw "DA3 venv Python not found: $da3Python" }
+        $da3Args = @(
+            $sequentialRunner,
+            "--da3-root", $DepthAnythingRoot,
+            "--image-root", $activeImageDir,
+            "--output-root", $activeSplatDir,
+            "--process-res", "$Da3ProcessRes",
+            "--process-res-method", $Da3ProcessResMethod,
+            "--ref-view-strategy", $Da3RefViewStrategy
+        )
+        if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) { $da3Args += @("--frame-folder", $FrameFolder) }
+        if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
+            $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
+            $da3Args += @("--calibration-summary", $calibrationPath)
+            Write-Host "DA3 calibrated cameras: $calibrationPath"
+        } else { Write-Host "DA3 will estimate camera poses" }
+        if (-not [string]::IsNullOrWhiteSpace($Da3CameraIds)) {
+            $da3Args += @("--camera-ids", $Da3CameraIds)
+            Write-Host "DA3 selected cameras: $Da3CameraIds"
+        }
+        Write-Host "DA3 persistent sequence: loading the model once for $($frameImageDirs.Count) frame(s)"
+        & $da3Python @da3Args
+        if ($LASTEXITCODE -ne 0) { throw "DA3 Gaussian splat sequence export failed with exit code $LASTEXITCODE" }
+    } else {
+        foreach ($frameImageDir in $frameImageDirs) {
+            $frameSplatDir = Join-Path $activeSplatDir $frameImageDir.Name
+            New-Item -ItemType Directory -Force -Path $frameSplatDir | Out-Null
             if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary) -or -not [string]::IsNullOrWhiteSpace($PhotometricProfile)) {
                 throw "Calibrated DA3 input currently requires -UseSequentialDa3"
             }
@@ -682,10 +676,9 @@ if (-not $SkipDa3) {
             Write-Host ""
             Write-Host "DA3> $da3Runner $($da3DisplayArgs -join ' ')"
             & $da3Runner @da3Params
-        }
-
-        if ($LASTEXITCODE -ne 0) {
-            throw "DA3 Gaussian splat export failed for $($frameImageDir.Name) with exit code $LASTEXITCODE"
+            if ($LASTEXITCODE -ne 0) {
+                throw "DA3 Gaussian splat export failed for $($frameImageDir.Name) with exit code $LASTEXITCODE"
+            }
         }
     }
 }

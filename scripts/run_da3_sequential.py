@@ -114,7 +114,7 @@ def select_images(image_dir: Path, selected_camera_ids):
         image_paths = [path for path in image_paths if camera_id_from_path(path) in selected]
         missing = selected - {camera_id_from_path(path) for path in image_paths}
         if missing:
-            raise ValueError(f"Selected cameras not found in frame: {', '.join(sorted(missing))}")
+            print(f"Warning: selected cameras absent from {image_dir.name}: {', '.join(sorted(missing))}")
     if len(image_paths) < 2:
         raise ValueError("DA3 Gaussian inference requires at least two selected cameras")
     return image_paths
@@ -125,8 +125,12 @@ def main() -> int:
         description="Run Depth-Anything-3 image inference with preprocessing forced to sequential mode."
     )
     parser.add_argument("--da3-root", default=r"C:\Users\EXP_Research\repo\Depth-Anything-3")
-    parser.add_argument("--image-dir", required=True)
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--image-dir")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--image-root", help="Parent containing frame-* image directories")
+    parser.add_argument("--output-root", help="Parent for frame-* PLY outputs")
+    parser.add_argument("--frame-folder", help="Process only this frame folder in batch mode")
+    parser.add_argument("--overwrite-existing", action="store_true")
     parser.add_argument("--model-dir", default="depth-anything/DA3-GIANT-1.1")
     parser.add_argument("--process-res", type=int, default=504)
     parser.add_argument("--process-res-method", default="upper_bound_resize")
@@ -143,6 +147,10 @@ def main() -> int:
         help="Prepare and validate calibrated DA3 inputs without loading the model",
     )
     args = parser.parse_args()
+    single_mode = bool(args.image_dir or args.output_dir)
+    batch_mode = bool(args.image_root or args.output_root)
+    if single_mode == batch_mode or (single_mode and not (args.image_dir and args.output_dir)) or (batch_mode and not (args.image_root and args.output_root)):
+        parser.error("provide either --image-dir/--output-dir or --image-root/--output-root")
     selected_camera_ids = [item.strip().lower() for item in (args.camera_ids or "").split(",") if item.strip()]
 
     da3_root = Path(args.da3_root)
@@ -163,59 +171,60 @@ def main() -> int:
 
     input_processor.parallel_execution = sequential_parallel_execution
 
-    with tempfile.TemporaryDirectory(prefix="da3-input-") as temporary_dir:
-        image_dir = Path(args.image_dir).resolve()
-        selected_paths = select_images(image_dir, selected_camera_ids)
-        if args.calibration_summary:
-            image_paths, extrinsics, intrinsics, metadata = prepare_calibrated_inputs(
-                image_dir, Path(args.calibration_summary).resolve(), Path(temporary_dir) / "undistorted",
-                selected_camera_ids,
+    if single_mode:
+        frames = [(Path(args.image_dir).resolve(), Path(args.output_dir).resolve())]
+    else:
+        image_root, output_root = Path(args.image_root).resolve(), Path(args.output_root).resolve()
+        frame_dirs = sorted(path for path in image_root.glob("frame-*") if path.is_dir())
+        if args.frame_folder:
+            frame_dirs = [path for path in frame_dirs if path.name == args.frame_folder]
+        if not frame_dirs:
+            raise ValueError(f"No matching frame directories found under {image_root}")
+        frames = [(path, output_root / path.name) for path in frame_dirs]
+
+    from depth_anything_3.services.inference_service import InferenceService
+    from depth_anything_3.utils.export.gs import export_to_gs_ply
+    service = None if args.validate_calibration_only else InferenceService(args.model_dir, args.device)
+    for frame_index, (image_dir, output_dir) in enumerate(frames, 1):
+        print(f"DA3 frame {frame_index}/{len(frames)}: {image_dir.name}")
+        if batch_mode and not args.overwrite_existing and (output_dir / "gs_ply" / "0000.ply").is_file():
+            print("Existing Gaussian PLY found; skipping completed frame")
+            continue
+        with tempfile.TemporaryDirectory(prefix="da3-input-") as temporary_dir:
+            selected_paths = select_images(image_dir, selected_camera_ids)
+            if args.calibration_summary:
+                image_paths, extrinsics, intrinsics, metadata = prepare_calibrated_inputs(
+                    image_dir, Path(args.calibration_summary).resolve(), Path(temporary_dir) / "undistorted",
+                    selected_camera_ids,
+                )
+                print(f"Calibrated DA3 input: {len(image_paths)} cameras in {metadata['coordinateFrame']} "
+                      f"({', '.join(metadata['cameraIds'])})")
+            else:
+                image_paths = [str(path) for path in selected_paths]
+                extrinsics = intrinsics = None
+                camera_ids = [camera_id_from_path(path) for path in selected_paths]
+                metadata = {
+                    "schemaVersion": 1, "calibrationSummary": None,
+                    "coordinateFrame": "da3-estimated", "poseConvention": "da3-estimated",
+                    "cameraIds": camera_ids, "sourceImages": [str(path) for path in selected_paths],
+                }
+                print(f"DA3-estimated camera poses: {len(image_paths)} cameras ({', '.join(camera_ids)})")
+            if args.validate_calibration_only:
+                continue
+            prediction = service.run_local_inference(
+                image_paths=image_paths, extrinsics=extrinsics, intrinsics=intrinsics,
+                align_to_input_ext_scale=bool(args.calibration_summary), export_dir=None,
+                process_res=args.process_res, process_res_method=args.process_res_method,
+                use_ray_pose=not bool(args.calibration_summary),
+                ref_view_strategy=args.ref_view_strategy, infer_gs=True,
             )
-            print(f"Calibrated DA3 input: {len(image_paths)} cameras in {metadata['coordinateFrame']} "
-                  f"({', '.join(metadata['cameraIds'])})")
-        else:
-            image_paths = [str(path) for path in selected_paths]
-            extrinsics = intrinsics = None
-            camera_ids = [camera_id_from_path(path) for path in selected_paths]
-            metadata = {
-                "schemaVersion": 1, "calibrationSummary": None,
-                "coordinateFrame": "da3-estimated", "poseConvention": "da3-estimated",
-                "cameraIds": camera_ids, "sourceImages": [str(path) for path in selected_paths],
-            }
-            print(f"DA3-estimated camera poses: {len(image_paths)} cameras ({', '.join(camera_ids)})")
-        if args.validate_calibration_only:
-            return 0
-
-        from depth_anything_3.services.inference_service import run_inference
-        from depth_anything_3.utils.export.gs import export_to_gs_ply
-
-        prediction = run_inference(
-            image_paths=image_paths,
-            extrinsics=extrinsics,
-            intrinsics=intrinsics,
-            align_to_input_ext_scale=bool(args.calibration_summary),
-            export_dir=None,
-            model_dir=args.model_dir,
-            device=args.device,
-            process_res=args.process_res,
-            process_res_method=args.process_res_method,
-            use_ray_pose=not bool(args.calibration_summary),
-            ref_view_strategy=args.ref_view_strategy,
-            infer_gs=True,
-        )
-        output_dir = Path(args.output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        export_to_gs_ply(prediction, str(output_dir))
-        if not (output_dir / "gs_ply" / "0000.ply").is_file():
-            raise RuntimeError("DA3 completed but did not write gs_ply/0000.ply")
-        persistent_metadata = {
-            key: value for key, value in metadata.items()
-            if key != "undistortedImages"
-        }
-        (output_dir / "calibrated-inputs.json").write_text(
-            json.dumps(persistent_metadata, indent=2), encoding="utf-8"
-        )
-        print(f"Gaussian PLY ready: {output_dir / 'gs_ply' / '0000.ply'}")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            export_to_gs_ply(prediction, str(output_dir))
+            if not (output_dir / "gs_ply" / "0000.ply").is_file():
+                raise RuntimeError("DA3 completed but did not write gs_ply/0000.ply")
+            persistent_metadata = {key: value for key, value in metadata.items() if key != "undistortedImages"}
+            (output_dir / "calibrated-inputs.json").write_text(json.dumps(persistent_metadata, indent=2), encoding="utf-8")
+            print(f"Gaussian PLY ready: {output_dir / 'gs_ply' / '0000.ply'}")
     return 0
 
 
