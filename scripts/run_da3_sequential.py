@@ -174,7 +174,12 @@ def main() -> int:
     parser.add_argument(
         "--estimate-poses-per-frame",
         action="store_true",
-        help="Estimate independent DA3 poses for every frame (unstable for temporal playback)",
+        help="Deprecated compatibility flag; independent DA3 poses are now the safe default",
+    )
+    parser.add_argument(
+        "--reuse-estimated-poses",
+        action="store_true",
+        help="Experimental: condition later frames with first-frame DA3 poses (may reduce quality)",
     )
     parser.add_argument(
         "--validate-calibration-only",
@@ -224,7 +229,7 @@ def main() -> int:
     reference_extrinsics = reference_intrinsics = None
     reference_camera_ids = None
     pose_cache = Path(args.output_root).resolve() / "da3-reference-camera-poses.json" if batch_mode else None
-    if pose_cache and pose_cache.is_file() and not args.calibration_summary and not args.estimate_poses_per_frame:
+    if pose_cache and pose_cache.is_file() and not args.calibration_summary and args.reuse_estimated_poses:
         cached = load_json(pose_cache)
         if cached.get("intrinsicsSpace") != "original-image-pixels":
             raise ValueError(
@@ -239,7 +244,7 @@ def main() -> int:
         print(f"DA3 frame {frame_index}/{len(frames)}: {image_dir.name}")
         output_exists = (output_dir / "gs_ply" / "0000.ply").is_file()
         needs_reference = (
-            batch_mode and not args.calibration_summary and not args.estimate_poses_per_frame
+            batch_mode and not args.calibration_summary and args.reuse_estimated_poses
             and reference_extrinsics is None
         )
         if batch_mode and not args.overwrite_existing and output_exists and not needs_reference:
@@ -257,7 +262,7 @@ def main() -> int:
             else:
                 image_paths = [str(path) for path in selected_paths]
                 camera_ids = [camera_id_from_path(path) for path in selected_paths]
-                reuse_reference = reference_extrinsics is not None and not args.estimate_poses_per_frame
+                reuse_reference = reference_extrinsics is not None and args.reuse_estimated_poses
                 if reuse_reference:
                     unknown = [camera_id for camera_id in camera_ids if camera_id not in reference_camera_ids]
                     if unknown:
@@ -276,7 +281,7 @@ def main() -> int:
                     "schemaVersion": 1, "calibrationSummary": None,
                     "coordinateFrame": "da3-reference-frame" if reuse_reference else "da3-estimated",
                     "poseConvention": "worldToCamera" if reuse_reference else "da3-estimated",
-                    "poseReferenceFrame": frames[0][0].name if not args.estimate_poses_per_frame else None,
+                    "poseReferenceFrame": frames[0][0].name if args.reuse_estimated_poses else None,
                     "cameraIds": camera_ids, "sourceImages": [str(path) for path in selected_paths],
                 }
                 pose_message = "fixed DA3 reference poses" if reuse_reference else "DA3-estimated camera poses"
@@ -290,7 +295,7 @@ def main() -> int:
                 use_ray_pose=extrinsics is None,
                 ref_view_strategy=args.ref_view_strategy, infer_gs=True,
             )
-            if (not args.calibration_summary and not args.estimate_poses_per_frame
+            if (not args.calibration_summary and args.reuse_estimated_poses
                     and reference_extrinsics is None):
                 reference_extrinsics = homogeneous_extrinsics(prediction.extrinsics)
                 processed_height, processed_width = prediction.depth.shape[-2:]
