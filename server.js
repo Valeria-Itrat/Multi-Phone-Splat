@@ -4,6 +4,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const dgram = require('dgram');
+const { buildStabilization } = require('./lib/pseudo4d-review');
 const { CAPTURE_STAGES, CameraScopeCaptureService, parseCliJson, selectedPhones } = require('./lib/camerascope-capture');
 const {
   DEFAULT_COLOR_PROCESSING,
@@ -81,6 +82,7 @@ let human4dProcess = null;
 let dynamic4dProcess = null;
 let cudaRenderer = null;
 let cudaRenderSerial = 0;
+const pseudo4dCache = new Map();
 let calibrationJob = { state: 'idle', mode: null, phase: 'Ready', result: null, failure: null };
 let photometricJob = { state: 'idle', phase: 'Ready', result: null, failure: null };
 let photometricAutoCapture = {
@@ -2297,6 +2299,29 @@ function dynamicTemporalVariants(run) {
 }
 function playbackSessions() {
   const sessions = [];
+  const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  if (fs.existsSync(splatsRoot)) {
+    for (const entry of fs.readdirSync(splatsRoot, { withFileTypes:true }).filter(item => item.isDirectory())) {
+      const sessionRoot = path.resolve(splatsRoot, entry.name);
+      if (!isWithin(splatsRoot, sessionRoot)) continue;
+      const manifest = playbackManifest(entry.name);
+      const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
+      const available = fs.readdirSync(sessionRoot, { withFileTypes:true })
+        .filter(frame => frame.isDirectory() && fs.existsSync(path.join(sessionRoot, frame.name, 'gs_ply', '0000.ply'))).length;
+      if (!available) continue;
+      const stat = fs.statSync(sessionRoot);
+      sessions.push({
+        session: `pseudo4d:${entry.name}`,
+        sourceSession: entry.name,
+        label: `PSEUDO-4D DEMO / DA3 SPLATS PER FRAME / ${entry.name}`,
+        createdAt: manifest?.createdAt || stat.mtime.toISOString(),
+        available,
+        total: manifestFrames.length || available,
+        modifiedAt: stat.mtime.toISOString(),
+        kind: 'pseudo4d-da3'
+      });
+    }
+  }
   for (const run of dynamic4dRuns().filter(item => item.hasDynamic)) {
     const variants = dynamicTemporalVariants(run);
     if (!variants.length) {
@@ -2327,7 +2352,8 @@ function playbackSessions() {
     });
   }
   sessions.sort((a,b) => new Date(b.modifiedAt) - new Date(a.modifiedAt));
-  const preferred = sessions.find(item => item.kind === 'dynamic4d-model' && !String(item.label).startsWith('STALE'))
+  const preferred = sessions.find(item => item.kind === 'pseudo4d-da3')
+    || sessions.find(item => item.kind === 'dynamic4d-model' && !String(item.label).startsWith('STALE'))
     || sessions.find(item => item.kind === 'dynamic4d-model') || sessions[0];
   return { defaultSession:preferred?.session || null, sessions };
 }
@@ -2335,6 +2361,40 @@ function playbackFrames(requestedSession) {
   const availableSessions = playbackSessions();
   const session = requestedSession || availableSessions.defaultSession;
   if (!session || !availableSessions.sessions.some(item => item.session === session)) return { session:null, total:0, frames:[], message:'No completed Gaussian PLY sessions were found.' };
+  if (session.startsWith('pseudo4d:')) {
+    const sourceSession = session.slice('pseudo4d:'.length);
+    if (!sourceSession || path.basename(sourceSession) !== sourceSession) throw new Error('Invalid pseudo-4D session');
+    const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+    const sessionRoot = path.resolve(splatsRoot, sourceSession);
+    if (!isWithin(splatsRoot, sessionRoot) || !fs.existsSync(sessionRoot)) throw new Error('Pseudo-4D splat session not found');
+    const manifest = playbackManifest(sourceSession);
+    const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
+    const manifestByFolder = new Map(manifestFrames.map((frame, index) => [frame.folder, { ...frame, index }]));
+    const folders = fs.readdirSync(sessionRoot, { withFileTypes:true })
+      .filter(entry => entry.isDirectory() && fs.existsSync(path.join(sessionRoot, entry.name, 'gs_ply', '0000.ply')))
+      .map(entry => entry.name)
+      .sort((left, right) => (manifestByFolder.get(left)?.index ?? Number.MAX_SAFE_INTEGER) - (manifestByFolder.get(right)?.index ?? Number.MAX_SAFE_INTEGER) || left.localeCompare(right));
+    const sources = folders.map((folder, availableIndex) => {
+      const target = path.join(sessionRoot, folder, 'gs_ply', '0000.ply');
+      const source = manifestByFolder.get(folder);
+      return { index:source?.index ?? availableIndex, folder, groupedLeaderNs:source?.groupedLeaderNs ?? null, path:target };
+    });
+    const signature = sources.map(frame => `${frame.folder}:${fs.statSync(frame.path).size}:${Math.trunc(fs.statSync(frame.path).mtimeMs)}`).join('|');
+    const cached = pseudo4dCache.get(sourceSession);
+    const review = cached?.signature === signature ? cached.review : buildStabilization(sources);
+    if (!cached || cached.signature !== signature) pseudo4dCache.set(sourceSession, { signature, review });
+    const frames = review.frames.map(frame => {
+      const target = path.join(sessionRoot, frame.folder, 'gs_ply', '0000.ply');
+      const query = new URLSearchParams({ session:sourceSession, frame:frame.folder, file:'gs_ply/0000.ply', v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
+      return { ...frame, format:'ply', viewerMode:'pseudo4d', url:`/api/splat-file?${query}` };
+    });
+    return {
+      session, sourceSession, createdAt:manifest?.createdAt || null,
+      total:manifestFrames.length || frames.length, frames,
+      demo:true, modelType:'pseudo-4d-da3-per-frame', coordinateFrame:review.coordinateFrame,
+      stabilization:review.stabilization, canonicalCenter:review.canonicalCenter, canonicalExtent:review.canonicalExtent
+    };
+  }
   if (session.startsWith('dynamic:')) {
     const identity = session.slice('dynamic:'.length);
     const separator = identity.lastIndexOf(':');
@@ -2386,7 +2446,7 @@ function playbackFrames(requestedSession) {
       }]
     };
   }
-  return { session:null, total:0, frames:[], message:'Only official 4DGaussians runs are shown in Splat Review.' };
+  return { session:null, total:0, frames:[], message:'No compatible Splat Review session was found.' };
 }
 function isWithin(root, target) {
   const relative = path.relative(root, target);

@@ -1332,7 +1332,7 @@ function organizeWorkflowLayout() {
     $('#captureTransferPanels').appendChild(panel);
   }
   const splatHost = $('#splatWorkflowPanels');
-  for (const id of ['splatGen', 'splatReview']) {
+  for (const id of ['splatGen', 'pseudo4dGen', 'splatReview']) {
     const panel = $(`#${id}`);
     panel.classList.remove('view', 'active');
     panel.classList.add('workflow-subview');
@@ -1722,7 +1722,7 @@ function switchSplatTab(id) {
 function switchTab(id) {
   if (id === 'capture' || id === 'transfer') id = 'captureTransfer';
   const deviceTabs = ['calibSync', 'synchronization', 'captureTransfer'];
-  const splatTabs = ['splatGen', 'splatReview'];
+  const splatTabs = ['splatGen', 'pseudo4dGen', 'splatReview'];
   const topLevel = deviceTabs.includes(id) ? 'devices' : splatTabs.includes(id) ? 'splat' : id;
   $$('.tab').forEach(button => button.classList.toggle('active', button.dataset.tab === topLevel));
   $$('.workspace > .view').forEach(view => view.classList.toggle('active', view.id === topLevel));
@@ -1881,7 +1881,7 @@ function renderJob() {
   $('#dialogProcessLogs').scrollTop = $('#dialogProcessLogs').scrollHeight;
   $('.capture-status').classList.toggle('complete', job.state === 'complete');
   $('.capture-status').classList.toggle('failed', job.state === 'failed');
-  $$('#syncBtn,#captureBtn,#transferBtn,#computeBtn,#fullRunBtn,#prepareDynamic4d,#initializeDynamic4dCanonical,#trainDynamic4d,#exportDynamic4dTimeline').forEach(button => { button.disabled = job.state === 'running'; });
+  $$('#syncBtn,#captureBtn,#transferBtn,#computeBtn,#computePseudo4dBtn,#fullRunBtn,#prepareDynamic4d,#initializeDynamic4dCanonical,#trainDynamic4d,#exportDynamic4dTimeline').forEach(button => { button.disabled = job.state === 'running'; });
   updateDynamic4dRunActions();
   $('#stopBtn').disabled = job.state !== 'running';
   if (job.mode === 'dynamic4d') $('#dynamic4dState').textContent = job.state.toUpperCase();
@@ -1915,6 +1915,7 @@ async function loadPlaybackSession(session) {
   $('#viewerEmpty').classList.remove('hidden');
   $('#viewerEmpty').textContent = 'LOADING SPLAT SESSION';
   playbackData = await api(`/api/playback-frames?session=${encodeURIComponent(session)}`);
+  $('#pseudo4dNotice').classList.toggle('hidden', !playbackData.demo);
   playbackIndex = 0;
   const frames = playbackData.frames || [];
   $('#timeline').max = Math.max(0, frames.length - 1);
@@ -2003,6 +2004,9 @@ async function showPlaybackFrame(index) {
       run: frame.runId,
       iterations: frame.iterations,
       time: frame.time,
+      transform: frame.transform,
+      canonicalCenter: playbackData.canonicalCenter,
+      canonicalExtent: playbackData.canonicalExtent,
       // DA3 predicts its Gaussian field in the source camera's +Z direction.
       viewSide: String(playbackData.session || '').startsWith('dynamic:') ? 1 : -1
     });
@@ -2011,8 +2015,9 @@ async function showPlaybackFrame(index) {
     $('#playbackStatus').textContent = pointCloudMode
       ? `${activePlaybackViewer.count.toLocaleString()} TRIANGULATED POINTS / ${activePlaybackViewer.cameraCount} FIXED CAMERAS${activePlaybackViewer.metrics ? ` / ${Number(activePlaybackViewer.metrics.meanReprojectionErrorPx).toFixed(2)} PX RMS` : ' / LEGACY INIT'}`
       : cudaMode ? `${activePlaybackViewer.count.toLocaleString()} GAUSSIANS / OFFICIAL CUDA / FREE VIEW`
+      : playbackData.demo ? `${activePlaybackViewer.count.toLocaleString()} GAUSSIANS / PSEUDO-4D STABILIZED / FREE VIEW`
       : `${activePlaybackViewer.count.toLocaleString()} GAUSSIANS${frame.groupedLeaderNs == null ? '' : ` / LEADER ${frame.groupedLeaderNs}`}`;
-    if (!pointCloudMode&&!cudaMode)viewer.prefetch(frames[playbackIndex + 1]?.url);
+    if (!pointCloudMode&&!cudaMode) for(let offset=1;offset<=3;offset++) viewer.prefetch(frames[playbackIndex + offset]?.url);
   } catch (error) {
     $('#viewerEmpty').classList.remove('hidden');
     $('#viewerEmpty').textContent = error.message;
@@ -2135,6 +2140,7 @@ async function boot() {
   $('#captureBtn').onclick = () => run('capture-transfer', true);
   $('#transferBtn').onclick = () => run('transfer', true);
   $('#computeBtn').onclick = () => run('compute', true);
+  $('#computePseudo4dBtn').onclick = () => run('compute', true);
   $('#fullRunBtn').onclick = () => run('full');
   $('#stopBtn').onclick = stopWorkflow;
   $('#refreshReview').onclick = () => loadSyncReview();

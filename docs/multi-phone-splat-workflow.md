@@ -54,6 +54,30 @@ Use the same physical camera/lens selection used during calibration. A changed z
 
 **Splat Review** discovers each `gs_ply/0000.ply` output and renders its native Gaussian position, scale, rotation, opacity, and color. It does not use the `scene.glb` point-cloud preview.
 
+### Pseudo-4D DA3 demo
+
+The independent **Splat > DA3 Pseudo-4D** tab is a deliberately parallel demo path. Choose a transferred capture, select **All Frames**, keep **Use Calibrated Intrinsics + Poses** enabled, and press **Generate DA3 Pseudo-4D Splats**. This calls the existing sequential DA3 runner and writes one independent Gaussian PLY per synchronized frame under:
+
+```text
+captures/multi-phone-splat/splats/<session>/<frame>/gs_ply/0000.ply
+```
+
+Open **Splat Review** and choose an entry labeled `PSEUDO-4D DEMO / DA3 SPLATS PER FRAME`. The review service samples robust PLY bounds, aligns every frame to a shared canonical center/extent, limits residual translation and scale correction to conservative ranges, and applies a forward/backward temporal smoother. The browser retains the operator's orbit/zoom camera, prefetches upcoming frames, and cross-fades consecutive PLY scenes. Play/pause, timeline scrubbing, reset, and free-view remain available.
+
+This is a presentation-oriented pseudo-4D sequence, not a learned deformable 4D representation. It does not modify, train, or replace the official HUST 4DGaussians/HexPlane pipeline shown below it.
+
+For a direct command-line reconstruction using the same generator:
+
+```powershell
+.\scripts\multi_phone_splat_workflow.ps1 `
+  -SkipCameraConfig -SkipCapture -SkipUpload `
+  -FrameSession <path-to-transferred-session-directory> `
+  -UseSequentialDa3 `
+  -CalibrationSummary <path-to-calibration-summary.json>
+```
+
+Then run `npm start`, open `http://127.0.0.1:4173`, and select the generated pseudo-4D session in **Splat Review**. The first review request computes stabilization metadata; later requests use an in-memory cache until a PLY changes.
+
 ## Components
 
 - CameraScope: `C:\Users\EXP_Research\Documents\GitHub\CameraScope`

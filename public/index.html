@@ -332,28 +332,45 @@
         </div>
         <nav class="section-tabs splat-workflow-tabs" aria-label="Splat workflow">
           <button class="active" data-splat-tab="splatGen">SPLAT GEN</button>
+          <button data-splat-tab="pseudo4dGen">DA3 PSEUDO-4D</button>
           <button data-splat-tab="splatReview">SPLAT REVIEW</button>
         </nav>
         <div id="splatWorkflowPanels" class="workflow-panel-host"></div>
       </section>
 
+      <section id="pseudo4dGen" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">PARALLEL DEMO WORKFLOW</span><h1>DA3 pseudo-4D generation</h1></div>
+          <span class="view-context">INDEPENDENT FROM OFFICIAL 4DGS</span>
+        </div>
+        <section class="pseudo4d-generator">
+          <header class="dynamic4d-heading">
+            <div><span>PARALLEL DEMO PIPELINE</span><strong>Depth Anything 3 / independent splats per frame</strong></div>
+            <b>PSEUDO-4D, NOT OFFICIAL 4DGS</b>
+          </header>
+          <p>Generate the proven DA3 Gaussian PLY sequence for fast temporal review. Calibrated runs use the existing Tag 0 intrinsics and poses, while the official HexPlane workflow below remains unchanged.</p>
+          <div class="workflow-field-grid pseudo4d-generator-grid">
+            <label><span class="field-name">INPUT SESSION</span><b id="splatInputStatus"></b><select id="splatInputSession"></select></label>
+            <label><span class="field-name">FRAME SCOPE</span><select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select></label>
+            <label><span class="field-name">FRAME</span><select id="splatInputFrame"></select></label>
+            <label><span class="field-name">TAG 0 CALIBRATION</span><select id="splatCalibrationSession"></select><b id="splatCalibrationStatus"></b></label>
+            <label><span><input id="useCalibratedCameras" type="checkbox" checked><i>USE CALIBRATED INTRINSICS + POSES</i></span></label>
+            <label><span class="field-name">COLOR PROFILE</span><select id="splatPhotometricProfile"></select><b id="splatPhotometricStatus"></b></label>
+            <label><span><input id="usePhotometricProfile" type="checkbox"><i>APPLY COLORCHECKER PROFILE</i></span></label>
+          </div>
+          <div class="compact-actions">
+            <button id="refreshSplatInputs" data-tooltip="Reload transferred sessions and available DA3 frames">REFRESH INPUTS</button>
+            <button id="captureSingleSplatFrame" data-tooltip="Capture one synchronized instant without starting reconstruction">CAPTURE + TRANSFER 1 FRAME</button>
+            <button id="computePseudo4dBtn" class="primary-action" data-tooltip="Generate one independent DA3 Gaussian PLY for every selected frame">GENERATE DA3 PSEUDO-4D SPLATS</button>
+          </div>
+        </section>
+      </section>
+
       <section id="splatGen" class="view">
         <div class="view-heading">
-          <div><span class="kicker">RECONSTRUCTION WORKFLOW</span><h1>Splat generation</h1></div>
+          <div><span class="kicker">OFFICIAL RECONSTRUCTION WORKFLOW</span><h1>4DGS generation</h1></div>
           <span class="view-context" id="jobState">IDLE</span>
         </div>
-        <!-- Kept outside the operator surface for compatibility with the capture
-             controls. The supported Splat workflow below is exclusively 4DGS. -->
-        <section hidden aria-hidden="true">
-          <b id="splatInputStatus"></b><select id="splatInputSession"></select>
-          <select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select>
-          <select id="splatInputFrame"></select><select id="splatCalibrationSession"></select>
-          <input id="useCalibratedCameras" type="checkbox" checked>
-          <select id="splatPhotometricProfile"></select><input id="usePhotometricProfile" type="checkbox">
-          <b id="splatCalibrationStatus"></b><b id="splatPhotometricStatus"></b>
-          <button id="refreshSplatInputs" data-tooltip="Legacy capture input compatibility"></button>
-          <button id="captureSingleSplatFrame" data-tooltip="Legacy single-frame capture compatibility"></button>
-        </section>
         <section class="dynamic4d-panel">
           <header class="dynamic4d-heading">
             <div><span>OFFICIAL CALIBRATED PIPELINE</span><strong>HUST 4DGaussians / HexPlane</strong></div>
@@ -436,6 +453,7 @@
             <span class="live-readout"><i></i><b id="frameCount">0 temporal frames ready</b></span>
           </div>
         </div>
+        <div id="pseudo4dNotice" class="pseudo4d-notice hidden"><b>PSEUDO-4D DEMO</b><span>Independent DA3 Gaussian splat per frame. Canonically aligned and temporally stabilized for review; this is not the official 4DGaussians model.</span></div>
         <div class="player">
           <div id="splatCanvas" class="splat-canvas-host"></div>
           <div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div>
@@ -648,10 +666,10 @@
   </dialog>
   <div id="toast"></div>
   <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
-  <script src="/splat-viewer.js?v=0.2.3"></script>
+  <script src="/splat-viewer.js?v=0.2.4"></script>
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
   <script src="/skeleton-viewer.js?v=0.2"></script>
-  <script src="/app.js?v=0.2.14"></script>
+  <script src="/app.js?v=0.2.15"></script>
 </body>
 </html>

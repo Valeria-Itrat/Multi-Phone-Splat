@@ -46,6 +46,8 @@
             sphericalHarmonicsDegree:2,
             sceneRevealMode:GaussianSplats3D.SceneRevealMode.Instant,
             renderMode:GaussianSplats3D.RenderMode.Always,
+            dynamicScene:true,
+            enableOptionalEffects:true,
             antialiased:false
           });
           return this.viewer;
@@ -69,7 +71,7 @@
         if(url===this.currentUrl&&this.count)return true;
       }
       this.loading=true;
-      const operation=this.loadScene(url,request,preserveView,nextSceneKey);
+      const operation=this.loadScene(url,request,preserveView,nextSceneKey,options);
       this.loadingPromise=operation;
       try{return await operation}
       finally{
@@ -78,7 +80,7 @@
       }
     }
 
-    async loadScene(url,request,preserveView,nextSceneKey){
+    async loadScene(url,request,preserveView,nextSceneKey,options){
       await this.initialize();
       if(request!==this.requestSerial)return false;
       const hadScene=this.viewer.getSceneCount()>0;
@@ -90,14 +92,37 @@
         format:this.GaussianSplats3D.SceneFormat.Ply,
         progressiveLoad:false,
         showLoadingUI:false,
-        splatAlphaRemovalThreshold:5
+        splatAlphaRemovalThreshold:5,
+        position:options.transform?.position||[0,0,0],
+        rotation:options.transform?.rotation||[0,0,0,1],
+        scale:options.transform?.scale||[1,1,1]
       });
       if(request!==this.requestSerial)return false;
-      if(hadScene&&preserveView)await this.viewer.removeSplatScenes([0],false);
+      if(hadScene&&preserveView){
+        const oldScene=this.viewer.splatMesh.getScene(0);
+        const newScene=this.viewer.splatMesh.getScene(1);
+        if(oldScene&&newScene){
+          newScene.opacity=0;
+          const started=performance.now();
+          await new Promise(resolve=>{
+            const fade=now=>{
+              const amount=Math.min(1,(now-started)/120);
+              oldScene.opacity=1-amount;
+              newScene.opacity=amount;
+              if(amount<1)requestAnimationFrame(fade);else resolve();
+            };
+            requestAnimationFrame(fade);
+          });
+        }
+        await this.viewer.removeSplatScenes([0],false);
+      }
       this.currentUrl=url;
       this.sceneKey=nextSceneKey;
       this.count=this.viewer.splatMesh.getSplatCount();
-      this.frameScene();
+      if(Array.isArray(options.canonicalCenter)&&Number.isFinite(options.canonicalExtent)){
+        this.frameCenter=new this.THREE.Vector3(...options.canonicalCenter);
+        this.frameDistance=Math.max(.5,options.canonicalExtent)*1.7;
+      }else this.frameScene();
       if(!this.started){
         this.viewer.start();
         this.started=true;

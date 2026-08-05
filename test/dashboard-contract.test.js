@@ -55,7 +55,7 @@ test('dashboard exposes three primary areas and three device workflow tabs', () 
   assert.match(html, /03 CAPTURE AND TRANSFER/);
   assert.doesNotMatch(html, /data-calibration-tab="timing"/);
   for (const tab of ['charuco', 'results', 'recalibrate']) assert.match(html, new RegExp(`data-calibration-tab="${tab}"`));
-  for (const tab of ['splatGen', 'splatReview']) assert.match(html, new RegExp(`data-splat-tab="${tab}"`));
+  for (const tab of ['splatGen', 'pseudo4dGen', 'splatReview']) assert.match(html, new RegExp(`data-splat-tab="${tab}"`));
   assert.match(app, /organizeWorkflowLayout/);
   assert.match(app, /synchronizationPanelHost/);
   assert.match(app, /captureTransferPanels/);
@@ -74,7 +74,7 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.14/);
+  assert.match(html, /app\.js\?v=0\.2\.15/);
 });
 
 test('participant preview uses a dedicated non-rig phone and mirrors capture state', () => {
@@ -150,6 +150,8 @@ test('operator actions follow preparation, acquisition, and reconstruction order
   assert.match(html, /CAPTURE \+ TRANSFER/);
   assert.match(html, /RETRY LAST TRANSFER/);
   assert.match(html, /COMPUTE SELECTED INPUT/);
+  assert.match(html, /id="computePseudo4dBtn"/);
+  assert.match(html, /GENERATE DA3 PSEUDO-4D SPLATS/);
 });
 
 test('capture controls accept direct ISO entry and standard sensitivity presets', () => {
@@ -191,7 +193,7 @@ test('splat generation can use tag0 calibrated camera geometry', () => {
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {
-  assert.match(html, /splat-viewer\.js\?v=0\.2\.3/);
+  assert.match(html, /splat-viewer\.js\?v=0\.2\.4/);
   assert.match(html, /type="importmap"/);
   assert.match(html, /id="splatCanvas" class="splat-canvas-host"/);
   assert.match(html, /<script src="\/app\.js/);
@@ -206,9 +208,16 @@ test('splat review renders native Gaussian PLY outputs without converting the da
   assert.match(splatViewer, /this\.sceneKey===nextSceneKey/);
   assert.match(app, /viewSide: String\(playbackData\.session/);
   assert.match(splatViewer, /if\(hadScene&&!preserveView\)await this\.viewer\.removeSplatScenes/);
-  assert.match(splatViewer, /if\(hadScene&&preserveView\)await this\.viewer\.removeSplatScenes/);
+  assert.match(splatViewer, /if\(hadScene&&preserveView\)\{/);
+  assert.match(splatViewer, /await this\.viewer\.removeSplatScenes\(\[0\],false\)/);
   assert.match(splatViewer, /fetch\(url,\{cache:'force-cache'\}\)/);
   assert.doesNotMatch(splatViewer, /gl\.POINTS/);
+  assert.match(html, /id="pseudo4dNotice"/);
+  assert.match(server, /PSEUDO-4D DEMO \/ DA3 SPLATS PER FRAME/);
+  assert.match(server, /buildStabilization/);
+  assert.match(app, /canonicalCenter: playbackData\.canonicalCenter/);
+  assert.match(splatViewer, /enableOptionalEffects:true/);
+  assert.match(splatViewer, /newScene\.opacity=amount/);
 });
 
 test('ColorChecker profiles are generated per camera and optionally applied before DA3', () => {

@@ -26,6 +26,32 @@
 
 .playback-tools button:disabled { cursor: wait; opacity: .5; }
 
+.pseudo4d-notice {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 10px;
+  padding: 9px 12px;
+  border: 1px solid #c99435;
+  background: rgba(201, 148, 53, .12);
+  color: #f1d69b;
+  font: 10px Consolas, "SFMono-Regular", monospace;
+  letter-spacing: .04em;
+}
+.pseudo4d-notice.hidden { display: none; }
+.pseudo4d-notice b { color: #ffd477; white-space: nowrap; }
+
+.pseudo4d-generator {
+  margin-bottom: 18px;
+  padding: 16px;
+  border: 1px solid #b88731;
+  background: linear-gradient(135deg, rgba(184,135,49,.12), rgba(10,17,24,.72));
+}
+.pseudo4d-generator > p { margin: 10px 0 14px; color: #b9c4cf; font-size: 12px; }
+.pseudo4d-generator-grid { grid-template-columns: repeat(4, minmax(160px, 1fr)); }
+.pseudo4d-generator-grid label > b { display: block; color: #9fddf9; font: 9px Consolas, monospace; }
+.pseudo4d-generator .compact-actions { justify-content: flex-end; margin-top: 12px; }
+
 .player {
   height: calc(100vh - var(--top-height) - var(--tabs-height) - 226px);
   min-height: 440px;
