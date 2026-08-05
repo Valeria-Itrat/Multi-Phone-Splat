@@ -5,7 +5,7 @@
   };
 
   class SplatViewer{
-    constructor(rootElement){
+    constructor(rootElement,options={}){
       this.rootElement=rootElement;
       this.count=0;
       this.currentUrl=null;
@@ -21,6 +21,7 @@
       this.initializePromise=null;
       this.started=false;
       this.prefetchedUrls=new Set();
+      this.transitionMs=Math.max(80,Number(options.transitionMs)||120);
     }
 
     async initialize(){
@@ -106,7 +107,7 @@
           const started=performance.now();
           await new Promise(resolve=>{
             const fade=now=>{
-              const amount=Math.min(1,(now-started)/120);
+              const amount=Math.min(1,(now-started)/this.transitionMs);
               // Equal-power blending keeps the volumetric field dense through
               // the transition instead of making both samples look ghostly.
               oldScene.opacity=Math.sqrt(1-amount);
