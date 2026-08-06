@@ -60,6 +60,8 @@ let config = loadConfig();
 let job;
 let gateway = null;
 let gatewayLogs = [];
+const configurationReviews = new Map();
+const CONFIG_REVIEW_ROOT = path.join(ROOT, '.camerascope', 'configuration-reviews');
 const MTX_DIR = path.join(ROOT, 'tools', 'mediamtx');
 const MTX_EXE = path.join(MTX_DIR, 'mediamtx.exe');
 const MTX_CONFIG = path.join(ROOT, '.camerascope', 'mediamtx.generated.yml');
@@ -146,6 +148,37 @@ async function startGateway() {
   await configurePhonesRepeated();
 }
 function stopGateway() { if (gateway) gateway.kill(); gateway = null; }
+
+async function terminateProcessTree(child) {
+  if (!child?.pid) return;
+  if (process.platform !== 'win32') {
+    try { child.kill('SIGTERM'); } catch {}
+    return;
+  }
+  await new Promise(resolve => {
+    const killer = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true });
+    killer.once('error', () => {
+      try { child.kill(); } catch {}
+      resolve();
+    });
+    killer.once('close', () => resolve());
+  });
+}
+
+async function stopActiveWorkflows() {
+  stopCharucoAutoCapture('stopped');
+  const processes = [human4dProcess, dynamic4dProcess].filter(Boolean);
+  await Promise.all([captureService.cancel(), ...processes.map(terminateProcessTree)]);
+  if (job.state === 'running') {
+    job.workflow = job.workflow.map(stage => stage.status === 'running' ? { ...stage, status:'failed' } : stage);
+    Object.assign(job, {
+      state:'failed', phase:'Workflow cancelled', failure:'Workflow cancelled',
+      completedAt:new Date().toISOString(), exitCode:1
+    });
+  }
+  addLog('Workflow cancellation confirmed; child process tree stopped');
+  return { ok:true, stopped:true };
+}
 function configurePhones() {
   const socket = dgram.createSocket('udp4');
   const results = config.phones.map((phone, i) => {
@@ -172,11 +205,50 @@ async function configurePhonesRepeated(attempts = 3) {
     routes = configurePhones();
     if (attempt < attempts - 1) await new Promise(resolve => setTimeout(resolve, 350));
   }
+  await configurePhonesThroughUsb();
   return routes;
 }
 async function adb(args, timeout = 10000) {
   const { stdout } = await execFileAsync('adb', args, { timeout, windowsHide:true });
   return stdout;
+}
+async function adbUdpCommand(serial, payload, timeoutMs = 8000) {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
+  const waitSeconds = Math.max(2, Math.ceil(timeoutMs / 1000));
+  const command = `echo ${encoded} | base64 -d | toybox nc -u -q 1 -w ${waitSeconds} 127.0.0.1 5010`;
+  let lastError;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await adb(['-s', serial, 'shell', command], timeoutMs + 3000);
+      const messages = String(response).trim().split(/\r?\n|(?<=\})(?=\{)/).filter(Boolean);
+      let parsed;
+      for (const message of messages.reverse()) {
+        try { parsed = JSON.parse(message); break; } catch {}
+      }
+      if (!parsed) throw new Error('CameraScope returned an invalid USB response');
+      if (parsed.ok !== true) throw new Error(parsed.error || 'CameraScope rejected the USB command');
+      return parsed;
+    } catch (error) {
+      lastError = error;
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+  throw lastError;
+}
+async function configurePhonesThroughUsb(phones = selectedPhones(config)) {
+  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+  return await Promise.all(phones.map(async phone => {
+    if (!phone.serial) return { id:phone.id, ok:false, error:'ADB serial missing' };
+    const index = config.phones.findIndex(item => item.id === phone.id);
+    const route = routeFor(index);
+    try {
+      await adbUdpCommand(phone.serial, { cmd:'setUdp', host:config.pcIp, videoPort:route.videoPort, metadataPort:route.metadataPort, streamEnabled:true });
+      await adbUdpCommand(phone.serial, { cmd:'set', cameraId, streamEnabled:true, capture:true });
+      return { id:phone.id, serial:phone.serial, ok:true };
+    } catch (error) {
+      return { id:phone.id, serial:phone.serial, ok:false, error:error.message };
+    }
+  }));
 }
 async function relaunchPhones() {
   const list = await adb(['devices']);
@@ -210,6 +282,7 @@ async function relaunchPhones() {
     configurePhones();
     await new Promise(resolve => setTimeout(resolve, 750));
   }
+  await configurePhonesThroughUsb(activePhones);
   const cameraId = config.cameraFacing === 'front' ? '1' : '0';
   await Promise.all(results.filter(x=>x.ok).map(async device => {
     try { await execFileAsync(config.pythonExecutable || 'python',[cameraScopeCli(),'--host',device.ip,'--timeout','2','set','--camera',cameraId,'--stream','--capture'],{timeout:10000,windowsHide:true}); }
@@ -260,10 +333,83 @@ async function applyCameraFacing(facing) {
   config.cameraFacing = facing === 'front' ? 'front' : 'rear'; saveConfig(config);
   const cameraId = config.cameraFacing === 'front' ? '1' : '0';
   const results = await Promise.all(selectedPhones(config).map(async phone => {
-    try { await execFileAsync(config.pythonExecutable || 'python',[cameraScopeCli(),'--host',phone.ip,'--timeout','3','set','--camera',cameraId,'--stream','--capture'],{timeout:10000,windowsHide:true}); return {ip:phone.ip,ok:true}; }
-    catch(e) { return {ip:phone.ip,ok:false,error:'Camera command timed out'}; }
+    try { await execFileAsync(config.pythonExecutable || 'python',[cameraScopeCli(),'--host',phone.ip,'--timeout','3','set','--camera',cameraId,'--stream','--capture'],{timeout:10000,windowsHide:true}); return {ip:phone.ip,serial:phone.serial,ok:true,transport:'wireless'}; }
+    catch(e) {
+      try { await adbUdpCommand(phone.serial, { cmd:'set', cameraId, streamEnabled:true, capture:true }); return {ip:phone.ip,serial:phone.serial,ok:true,transport:'usb'}; }
+      catch { return {ip:phone.ip,serial:phone.serial,ok:false,error:'Camera command timed out over wireless and USB'}; }
+    }
   }));
   return { facing:config.cameraFacing, cameraId, ok:results.filter(x=>x.ok).length, results };
+}
+
+async function currentPhoneIp(phone) {
+  if (!phone.serial) return phone.ip;
+  try {
+    const output = await adb(['-s', phone.serial, 'shell', 'ip', '-f', 'inet', 'addr', 'show', 'wlan0']);
+    return (output.match(/inet\s+([0-9.]+)/) || [])[1] || phone.ip;
+  } catch { return phone.ip; }
+}
+
+async function createConfigurationReview() {
+  if (job?.state === 'running' || captureService.running) throw new Error('Wait for the active workflow to finish');
+  const phones = selectedPhones(config);
+  if (!phones.length) throw new Error('Select at least one phone');
+  const token = `review-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const directory = path.join(CONFIG_REVIEW_ROOT, token);
+  fs.mkdirSync(directory, { recursive: true });
+  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+  const images = await Promise.all(phones.map(async phone => {
+    const ip = await currentPhoneIp(phone);
+    const fileName = `${phone.id}.jpg`;
+    const requestId = `${token}-${phone.id}`;
+    try {
+      await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', ip, '--timeout', '5', 'set',
+        '--camera', cameraId, '--capture', '--stream', '--iso', String(Number(config.iso) || 100),
+        '--exposure-ms', String(Number(config.exposureMs) || 8), '--frame-ms', String(1000 / (Number(config.frameRate) || 30))
+      ], { timeout:15000, windowsHide:true });
+      const capture = await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', ip,
+        '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', token,
+        '--request-id', requestId, '--file-name', fileName
+      ], { timeout:30000, windowsHide:true });
+      const reportedFile = (String(capture.stdout).split(/\r?\n/).find(line => /^JPG:/i.test(line.trim())) || '').match(/\bfile=([^\s]+)/i)?.[1];
+      if (!reportedFile) throw new Error('CameraScope did not return the JPEG path');
+      const remoteRoot = '/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/';
+      const remoteFile = String(reportedFile).startsWith('/') ? String(reportedFile) : `${remoteRoot}${path.posix.basename(reportedFile)}`;
+      const localFile = path.join(directory, fileName);
+      await adb(['-s', phone.serial, 'pull', remoteFile, localFile], 60000);
+      return { id:phone.id, name:phone.name, ip, serial:phone.serial, ok:true, fileName, remoteFile, url:`/api/configuration-review/image?token=${encodeURIComponent(token)}&camera=${encodeURIComponent(phone.id)}` };
+    } catch (error) {
+      const detail = String(error.stderr || error.stdout || error.message || error).split(/\r?\n/).filter(Boolean).at(-1);
+      return { id:phone.id, name:phone.name, ip, serial:phone.serial, ok:false, error:detail || 'Capture failed' };
+    }
+  }));
+  const review = { token, directory, images, createdAt:Date.now() };
+  configurationReviews.set(token, review);
+  return { token, images:images.map(({ remoteFile, ...image }) => image) };
+}
+
+function serveConfigurationReviewImage(url, res) {
+  const review = configurationReviews.get(String(url.searchParams.get('token') || ''));
+  const cameraId = String(url.searchParams.get('camera') || '');
+  const image = review?.images.find(item => item.id === cameraId && item.ok);
+  const target = image ? path.resolve(review.directory, image.fileName) : null;
+  if (!target || !isWithin(CONFIG_REVIEW_ROOT, target) || !fs.existsSync(target)) return json(res,404,{error:'Temporary review image not found'});
+  res.writeHead(200, {'Content-Type':'image/jpeg','Cache-Control':'no-store'});
+  fs.createReadStream(target).pipe(res);
+}
+
+async function deleteConfigurationReview(token) {
+  const review = configurationReviews.get(String(token || ''));
+  if (!review) return { ok:true };
+  configurationReviews.delete(review.token);
+  await Promise.all(review.images.filter(image => image.remoteFile && image.serial).map(async image => {
+    const allowedRoot = '/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/';
+    if (!String(image.remoteFile).startsWith(allowedRoot)) return;
+    try { await adb(['-s', image.serial, 'shell', 'rm', '-f', image.remoteFile]); } catch {}
+  }));
+  const resolved = path.resolve(review.directory);
+  if (isWithin(CONFIG_REVIEW_ROOT, resolved) && fs.existsSync(resolved)) fs.rmSync(resolved, { recursive:true, force:true });
+  return { ok:true };
 }
 async function gatewayState() {
   const paths = await readGatewayPaths();
@@ -520,19 +666,18 @@ function resolveSplatInput(sessionName, frameFolder) {
 function runWorkflow(mode, value = {}) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const overrides = {};
-  if ((mode === 'compute' || mode === 'full') && value.useCalibratedCameras) {
+  if (mode === 'full' || (mode === 'compute' && value.useCalibratedCameras)) {
     const calibration = splatCalibrationSummary(value.calibrationSessionId);
     overrides.calibrationSummary = calibration.summaryPath;
-  }
-  if ((mode === 'compute' || mode === 'full') && value.usePhotometricProfile) {
-    const photometric = photometricProfileById(value.photometricProfileId);
-    if (photometric.profile.status !== 'ready') throw new Error('The selected ColorChecker profile must be READY for every camera');
-    overrides.photometricProfile = photometric.profilePath;
   }
   if (mode === 'compute') {
     const input = resolveSplatInput(value.frameSession, value.frameFolder);
     overrides.frameSession = input.sessionPath;
     overrides.frameFolder = input.frameFolder;
+    const availableCameraIds = new Set(input.session.cameraIds || []);
+    overrides.cameraIds = [...new Set((Array.isArray(value.cameraIds) ? value.cameraIds : []).map(id => String(id).toLowerCase()))];
+    if (overrides.cameraIds.length < 2) throw new Error('Select at least two cameras for DA3');
+    if (overrides.cameraIds.some(id => !availableCameraIds.has(id))) throw new Error('A selected DA3 camera is not available in this capture');
   }
   if (mode === 'capture-transfer' && value.singleFrame) overrides.frameCount = 1;
   job = createJob(mode);
@@ -1410,6 +1555,7 @@ function fullArrayRecalibrationResults(sessionDirectory) {
           rotationDeltaDeg: camera.rotationDeltaDeg ?? null
         }])),
         active: activeResultId === (result.id || entry.name),
+        derivedSessionId: result.derivedSessionId || null,
         outputPath: resultPath
       }];
     } catch { return []; }
@@ -1516,38 +1662,60 @@ function promoteFullArrayRecalibration(value = {}) {
       throw new Error(`${cameraId} does not contain a READY 4x4 pose`);
     }
   }
+  if (result.derivedSessionId) return { ok:true, sessionId:result.derivedSessionId, baseSessionId:session.id, resultId, existing:true };
   const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
   const summary = readJsonFile(summaryPath);
-  const extrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
-  if (!isWithin(calibrationDirectory, extrinsicsPath) || !fs.existsSync(extrinsicsPath)) throw new Error('The base extrinsics file is unavailable');
-  const extrinsics = readJsonFile(extrinsicsPath);
-  const promotedAt = new Date().toISOString();
-  const stamp = promotedAt.replace(/[-:.]/g, '');
-  const historyDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'history');
-  fs.mkdirSync(historyDirectory, { recursive: true });
-  const extrinsicsBackup = path.join(historyDirectory, `${stamp}-extrinsics-before-full-array.json`);
-  const summaryBackup = path.join(historyDirectory, `${stamp}-summary-before-full-array.json`);
-  fs.copyFileSync(extrinsicsPath, extrinsicsBackup);
-  fs.copyFileSync(summaryPath, summaryBackup);
-  const promotion = { promotedAt, resultId, resultPath, resultCreatedAt: result.createdAt, backupPath: extrinsicsBackup, summaryBackupPath: summaryBackup };
+  const baseExtrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
+  const baseIntrinsicsPath = path.resolve(summary.outputs?.intrinsics || path.join(calibrationDirectory, 'intrinsics.json'));
+  const baseTagMapPath = path.resolve(summary.outputs?.aprilTagMap || path.join(calibrationDirectory, 'apriltag-map.json'));
+  for (const required of [baseExtrinsicsPath, baseIntrinsicsPath, baseTagMapPath]) {
+    if (!isWithin(calibrationDirectory, required) || !fs.existsSync(required)) throw new Error('The base calibration profile is incomplete');
+  }
+  const createdAt = new Date().toISOString();
+  const derivedSessionId = `${session.id}-poses-${resultId}`;
+  const derivedDirectory = path.join(calibrationSessionRoot(), derivedSessionId);
+  const derivedCalibrationDirectory = path.join(derivedDirectory, 'analysis', 'calibration');
+  if (fs.existsSync(derivedDirectory)) throw new Error(`Derived profile ${derivedSessionId} already exists`);
+  fs.mkdirSync(derivedCalibrationDirectory, { recursive:true });
+  const intrinsicsPath = path.join(derivedCalibrationDirectory, 'intrinsics.json');
+  const tagMapPath = path.join(derivedCalibrationDirectory, 'apriltag-map.json');
+  const extrinsicsPath = path.join(derivedCalibrationDirectory, 'extrinsics.json');
+  const derivedSummaryPath = path.join(derivedCalibrationDirectory, 'calibration-summary.json');
+  fs.copyFileSync(baseIntrinsicsPath, intrinsicsPath);
+  fs.copyFileSync(baseTagMapPath, tagMapPath);
+  const extrinsics = readJsonFile(baseExtrinsicsPath);
+  const derivation = { createdAt, type:'full-array-pose-recovery', baseSessionId:session.id, resultId, resultPath };
   for (const cameraId of cameraIds) {
     const candidate = result.cameras[cameraId];
     extrinsics.cameras[cameraId] = {
       ...(extrinsics.cameras[cameraId] || {}), solved: true, status: 'ready',
       matrix4x4: candidate.matrix4x4, rotation3x3: candidate.rotation3x3, translationM: candidate.translationM,
       poseSource: 'full-array-recalibration',
-      recalibration: { ...promotion, rmsReprojectionErrorPx: candidate.rmsReprojectionErrorPx, usedTagIds: candidate.usedTagIds || [] }
+      recalibration: { ...derivation, rmsReprojectionErrorPx: candidate.rmsReprojectionErrorPx, usedTagIds: candidate.usedTagIds || [] }
     };
   }
-  extrinsics.updatedAt = promotedAt;
-  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { type: 'full-array', cameraIds, ...promotion }];
-  summary.updatedAt = promotedAt;
-  summary.activeFullArrayRecalibration = promotion;
-  summary.activePoseUpdates = Object.fromEntries(cameraIds.map(cameraId => [cameraId, extrinsics.cameras[cameraId].recalibration]));
+  extrinsics.sessionId = derivedSessionId;
+  extrinsics.updatedAt = createdAt;
+  extrinsics.derivedFrom = derivation;
+  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { type:'full-array-derived-profile', cameraIds, ...derivation }];
+  const derivedSummary = {
+    ...summary, sessionId:derivedSessionId, createdAt, updatedAt:createdAt, derivedFrom:derivation,
+    outputs:{ intrinsics:intrinsicsPath, extrinsics:extrinsicsPath, aprilTagMap:tagMapPath, summary:derivedSummaryPath },
+    activeFullArrayRecalibration:null,
+    activePoseUpdates:Object.fromEntries(cameraIds.map(cameraId => [cameraId, extrinsics.cameras[cameraId].recalibration]))
+  };
   fs.writeFileSync(extrinsicsPath, JSON.stringify(extrinsics, null, 2), 'utf8');
-  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
-  addLog(`Full-array recalibration ${resultId} promoted for ${cameraIds.length} cameras`);
-  return { ok: true, sessionId: session.id, resultId, cameraIds, promotion, extrinsicsPath };
+  fs.writeFileSync(derivedSummaryPath, JSON.stringify(derivedSummary, null, 2), 'utf8');
+  const baseSession = readJsonFile(session.sessionPath);
+  fs.writeFileSync(path.join(derivedDirectory, 'session.json'), JSON.stringify({
+    ...baseSession, id:derivedSessionId, createdAt, updatedAt:createdAt, derivedFrom:derivation, needsResolve:false,
+    solvedPoseCount:Array.isArray(baseSession.poses) ? baseSession.poses.length : baseSession.solvedPoseCount
+  }, null, 2), 'utf8');
+  result.derivedSessionId = derivedSessionId;
+  result.derivedProfilePath = derivedDirectory;
+  fs.writeFileSync(resultPath, JSON.stringify(result, null, 2), 'utf8');
+  addLog(`Created derived calibration profile ${derivedSessionId}; base profile ${session.id} was not modified`);
+  return { ok:true, sessionId:derivedSessionId, baseSessionId:session.id, resultId, cameraIds, derivation, directory:derivedDirectory, extrinsicsPath };
 }
 
 function calibrationSessionRoot() {
@@ -2097,7 +2265,10 @@ async function runFullArrayRecalibration(value = {}) {
   const session = calibrationSessionById(value.sessionId);
   const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
   if (!fs.existsSync(summaryPath)) throw new Error('Run the full calibration for this session first');
-  const fleet = session.cameras.map(camera => ({ ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) }));
+  const fleet = await Promise.all(session.cameras.map(async camera => {
+    const phone = { ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) };
+    return { ...phone, ip:await currentPhoneIp(phone) };
+  }));
   const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
   if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
   calibrationJob = {
@@ -2108,37 +2279,35 @@ async function runFullArrayRecalibration(value = {}) {
   const cli = cameraScopeCli();
   const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 20 * 1024 * 1024 });
   try {
-    await Promise.all(fleet.map(phone => run(python, [cli, '--host', phone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw'])));
+    await Promise.all(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:false, capture:true, rawEnabled:false })));
     await new Promise(resolve => setTimeout(resolve, 1000));
-    calibrationJob.phase = `Capturing fixed AprilTags with ${fleet.length} cameras`;
-    const captured = await run(python, [
-      cli, 'capture-sequence', '--hosts', ...fleet.map(phone => phone.ip), '--jobs', String(fleet.length),
-      '--align-first', '--frame-count', '1', '--jpeg-quality', String(Number(config.jpegQuality) || 90),
-      '--delay-ms', '500', '--completion-timeout', '60', '--prefix', 'full-array-recalibration'
-    ]);
-    const report = parseCliJson(captured.stdout);
+    calibrationJob.phase = `Capturing independent fixed-AprilTag images with ${fleet.length} cameras`;
     const captureId = `full-array-${Date.now()}`;
     const captureDir = path.join(session.directory, 'analysis', 'calibration', 'quick-recalibration', 'captures', captureId);
     fs.mkdirSync(captureDir, { recursive: true });
-    const reportByHost = new Map((report.results || []).map(result => [result.host, result]));
-    const capturedFrames = fleet.flatMap(phone => {
-      const frame = reportByHost.get(phone.ip)?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
-      return frame ? [{ phone, frame }] : [];
-    });
-    if (capturedFrames.length !== fleet.length) {
-      const capturedIds = new Set(capturedFrames.map(item => item.phone.id));
-      throw new Error(`Full-array capture is incomplete. Missing: ${fleet.filter(phone => !capturedIds.has(phone.id)).map(phone => phone.id).join(', ')}`);
-    }
-    calibrationJob.phase = `Transferring ${capturedFrames.length} full-array frames`;
-    const images = await Promise.all(capturedFrames.map(async ({ phone, frame }) => {
+    const captures = await Promise.all(fleet.map(async phone => {
+      const fileName = `${captureId}-${phone.id}.jpg`;
+      const requestId = `${captureId}-${phone.id}`;
+      const remoteFile = `/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/${fileName}`;
+      try {
+        await run(python, [cli, '--host', phone.ip, '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', captureId, '--request-id', requestId, '--file-name', fileName], { timeout:30000 });
+        return { phone, remoteFile, transport:'wireless' };
+      } catch {
+        await adbUdpCommand(phone.serial, { cmd:'captureJpeg', requestId, fileName });
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        return { phone, remoteFile, transport:'usb' };
+      }
+    }));
+    calibrationJob.phase = `Transferring ${captures.length} full-array frames`;
+    const images = await Promise.all(captures.map(async ({ phone, remoteFile, transport }) => {
       const imagePath = path.join(captureDir, `${phone.id}.jpg`);
-      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', frame.file, imagePath]);
-      return { cameraId: phone.id, imagePath, sourcePath: frame.file, actualLeaderNs: frame.actualLeaderNs ?? null };
+      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', remoteFile, imagePath]);
+      return { cameraId:phone.id, imagePath, sourcePath:remoteFile, transport, actualLeaderNs:null };
     }));
     const imageSetPath = path.join(captureDir, 'image-set.json');
     fs.writeFileSync(imageSetPath, JSON.stringify({
       schemaVersion: 1, createdAt: new Date().toISOString(), sessionId: session.id,
-      captureMode: 'full_array_tag_map', captureReport: report.savedTo || null, images
+      captureMode: 'full_array_tag_map_independent', synchronized:false, captureReport:null, images
     }, null, 2), 'utf8');
     calibrationJob.phase = `Solving ${fleet.length} cameras against the fixed AprilTag map`;
     const solved = await run(CALIBRATION_PYTHON, [
@@ -2152,7 +2321,7 @@ async function runFullArrayRecalibration(value = {}) {
   } catch (error) {
     calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Full-array recalibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
   } finally {
-    const restored = await Promise.allSettled(fleet.map(phone => run(python, [cli, '--host', phone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw'])));
+    const restored = await Promise.allSettled(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:true, capture:true, rawEnabled:false })));
     const restoreFailures = restored.filter(item => item.status === 'rejected').length;
     if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
   }
@@ -2161,8 +2330,33 @@ async function runFullArrayRecalibration(value = {}) {
 
 async function colorFleetState() {
   const phones = selectedPhones(config);
-  const results = await readColorProcessing(phones);
+  const results = await readColorProcessingRobust(phones);
   return { ...summarizeColorProcessing(results), configured: cloneColorProcessing(config.colorProcessing), phones: results };
+}
+
+async function colorCommandResults(phones, payload, wirelessResults) {
+  return await Promise.all(wirelessResults.map(async (result, index) => {
+    const phone = phones[index];
+    if (result.ok) return { ...result, transport:'wireless' };
+    try {
+      const response = await adbUdpCommand(phone.serial, payload);
+      const colorProcessing = response.state?.colorProcessing
+        ? mergeColorProcessing(DEFAULT_COLOR_PROCESSING, response.state.colorProcessing)
+        : null;
+      return { id:phone.id, name:phone.name, ip:phone.ip, ok:true, colorProcessing, transport:'usb' };
+    } catch (error) {
+      return { ...result, usbError:error.message };
+    }
+  }));
+}
+async function readColorProcessingRobust(phones) {
+  return await colorCommandResults(phones, { cmd:'getState' }, await readColorProcessing(phones));
+}
+async function applyColorProcessingRobust(phones, value) {
+  return await colorCommandResults(phones, { cmd:'setColorProcessing', value }, await applyColorProcessing(phones, value));
+}
+async function resetColorProcessingRobust(phones) {
+  return await colorCommandResults(phones, { cmd:'resetColorProcessing' }, await resetColorProcessing(phones));
 }
 
 async function applyColorFleet(value) {
@@ -2170,10 +2364,10 @@ async function applyColorFleet(value) {
   const phones = selectedPhones(config);
   if (!phones.length) throw new Error('Select at least one phone');
   const configured = mergeColorProcessing(config.colorProcessing, value);
-  const before = await readColorProcessing(phones);
-  const applied = await applyColorProcessing(phones, configured);
+  const before = await readColorProcessingRobust(phones);
+  const applied = await applyColorProcessingRobust(phones, configured);
   await new Promise(resolve => setTimeout(resolve, 100));
-  const verified = await readColorProcessing(phones);
+  const verified = await readColorProcessingRobust(phones);
   const appliedByIp = new Map(applied.map(result => [result.ip, result]));
   const results = verified.map(result => {
     const application = appliedByIp.get(result.ip);
@@ -2188,9 +2382,9 @@ async function resetColorFleet() {
   if (job.state === 'running' || captureService.running) throw new Error('Color settings cannot change while a workflow is running');
   const phones = selectedPhones(config);
   if (!phones.length) throw new Error('Select at least one phone');
-  const reset = await resetColorProcessing(phones);
+  const reset = await resetColorProcessingRobust(phones);
   await new Promise(resolve => setTimeout(resolve, 100));
-  const verified = await readColorProcessing(phones);
+  const verified = await readColorProcessingRobust(phones);
   const resetByIp = new Map(reset.map(result => [result.ip, result]));
   const results = verified.map(result => {
     const command = resetByIp.get(result.ip);
@@ -2210,14 +2404,28 @@ async function syncAutomaticColor(leaderId, timeoutMs = 8000) {
   if (!leader) throw new Error('Select an enabled leader phone');
 
   addLog(`Automatic color: sampling ${leader.name || leader.id} (${leader.ip})`);
-  const before = await readColorProcessing(phones);
-  const sampling = await autoColorSnapshot(leader, timeoutMs);
+  const before = await readColorProcessingRobust(phones);
+  let sampling;
+  try { sampling = await autoColorSnapshot(leader, timeoutMs); }
+  catch (wirelessError) {
+    const response = await adbUdpCommand(leader.serial, { cmd:'autoColorSnapshot', timeoutMs:Number(timeoutMs) || 8000 }, (Number(timeoutMs) || 8000) + 5000);
+    if (!response.snapshot) throw wirelessError;
+    sampling = {
+      leader:{ id:leader.id, name:leader.name, ip:leader.ip },
+      snapshot:mergeColorProcessing(DEFAULT_COLOR_PROCESSING, response.snapshot),
+      elapsedMs:Number(response.elapsedMs) || 0,
+      captureWasRunning:Boolean(response.captureWasRunning),
+      convergedFrame:response.convergedFrame || null,
+      lockedFrame:response.lockedFrame || null,
+      transport:'usb'
+    };
+  }
   addLog(`Automatic color: leader converged and locked in ${sampling.elapsedMs} ms`);
 
   const followers = phones.filter(phone => phone.ip !== leader.ip);
-  const followerCommands = await applyColorProcessing(followers, sampling.snapshot);
+  const followerCommands = await applyColorProcessingRobust(followers, sampling.snapshot);
   await new Promise(resolve => setTimeout(resolve, 100));
-  const verified = await readColorProcessing(phones);
+  const verified = await readColorProcessingRobust(phones);
   const commandByIp = new Map(followerCommands.map(result => [result.ip, result]));
   const results = verified.map(result => {
     const isLeader = result.ip === leader.ip;
@@ -2370,12 +2578,17 @@ function playbackFrames(requestedSession) {
     const manifest = playbackManifest(sourceSession);
     const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
     const manifestByFolder = new Map(manifestFrames.map((frame, index) => [frame.folder, { ...frame, index }]));
+    const splatForFolder = folder => {
+      const directory = path.join(sessionRoot, folder, 'gs_ply');
+      const pruned = path.join(directory, '0000.distance-pruned.ply');
+      return fs.existsSync(pruned) ? pruned : path.join(directory, '0000.ply');
+    };
     const folders = fs.readdirSync(sessionRoot, { withFileTypes:true })
       .filter(entry => entry.isDirectory() && fs.existsSync(path.join(sessionRoot, entry.name, 'gs_ply', '0000.ply')))
       .map(entry => entry.name)
       .sort((left, right) => (manifestByFolder.get(left)?.index ?? Number.MAX_SAFE_INTEGER) - (manifestByFolder.get(right)?.index ?? Number.MAX_SAFE_INTEGER) || left.localeCompare(right));
     const sources = folders.map((folder, availableIndex) => {
-      const target = path.join(sessionRoot, folder, 'gs_ply', '0000.ply');
+      const target = splatForFolder(folder);
       const source = manifestByFolder.get(folder);
       return { index:source?.index ?? availableIndex, folder, groupedLeaderNs:source?.groupedLeaderNs ?? null, path:target };
     });
@@ -2384,15 +2597,23 @@ function playbackFrames(requestedSession) {
     const review = cached?.signature === signature ? cached.review : buildStabilization(sources);
     if (!cached || cached.signature !== signature) pseudo4dCache.set(sourceSession, { signature, review });
     const frames = review.frames.map(frame => {
-      const target = path.join(sessionRoot, frame.folder, 'gs_ply', '0000.ply');
-      const query = new URLSearchParams({ session:sourceSession, frame:frame.folder, file:'gs_ply/0000.ply', v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
-      return { ...frame, format:'ply', viewerMode:'pseudo4d', url:`/api/splat-file?${query}` };
+      const target = splatForFolder(frame.folder);
+      const relativeFile = path.relative(path.join(sessionRoot, frame.folder), target).replaceAll('\\','/');
+      const query = new URLSearchParams({ session:sourceSession, frame:frame.folder, file:relativeFile, v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
+      return { ...frame, format:'ply', viewerMode:'pseudo4d', pruning:path.basename(target)==='0000.distance-pruned.ply'?'distance-radius-1.5':null, url:`/api/splat-file?${query}` };
     });
+    const previewPath = path.join(sessionRoot, 'da3-preview.mp4');
+    const previewMetadata = readJsonFile(path.join(sessionRoot, 'da3-preview.json'));
+    const previewVideoUrl = fs.existsSync(previewPath)
+      ? `/api/splat-preview?${new URLSearchParams({ session:sourceSession, v:String(Math.trunc(fs.statSync(previewPath).mtimeMs)) })}`
+      : null;
     return {
       session, sourceSession, createdAt:manifest?.createdAt || null,
       total:manifestFrames.length || frames.length, frames,
       demo:true, modelType:'pseudo-4d-da3-per-frame', coordinateFrame:review.coordinateFrame,
-      stabilization:review.stabilization, canonicalCenter:review.canonicalCenter, canonicalExtent:review.canonicalExtent
+      stabilization:review.stabilization, canonicalCenter:review.canonicalCenter, canonicalExtent:review.canonicalExtent,
+      previewVideoUrl, previewFps:Number(previewMetadata?.fps) || 15,
+      previewFrameCount:Number(previewMetadata?.frameCount) || frames.length
     };
   }
   if (session.startsWith('dynamic:')) {
@@ -2498,6 +2719,29 @@ function serveSplatFile(url, res) {
   res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
   fs.createReadStream(target).pipe(res);
 }
+function serveSplatPreview(url, req, res) {
+  const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
+  const session = url.searchParams.get('session') || '';
+  if (!session || path.basename(session) !== session) return json(res,404,{error:'DA3 preview not found'});
+  const target = path.resolve(splatsRoot, session, 'da3-preview.mp4');
+  if (!isWithin(splatsRoot, target) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'DA3 preview not found'});
+  const stat = fs.statSync(target);
+  const range = req.headers.range;
+  const headers = {'Content-Type':'video/mp4','Accept-Ranges':'bytes','Cache-Control':'private, max-age=3600'};
+  if (!range) {
+    res.writeHead(200, {...headers, 'Content-Length':stat.size});
+    return fs.createReadStream(target).pipe(res);
+  }
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+  if (!match) { res.writeHead(416, {'Content-Range':`bytes */${stat.size}`}); return res.end(); }
+  const start = match[1] ? Number(match[1]) : 0;
+  const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= stat.size) {
+    res.writeHead(416, {'Content-Range':`bytes */${stat.size}`}); return res.end();
+  }
+  res.writeHead(206, {...headers, 'Content-Length':end-start+1, 'Content-Range':`bytes ${start}-${end}/${stat.size}`});
+  fs.createReadStream(target, {start, end}).pipe(res);
+}
 function serveDynamic4dStaticFile(url, res) {
   const run = dynamic4dRun(url.searchParams.get('run'));
   const target = path.resolve(run.directory, 'official-4dgs', 'dataset', 'initial-points.ply');
@@ -2590,6 +2834,9 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/gateway/stop' && req.method === 'POST') { stopGateway(); return json(res,200,{running:false}); }
     if (url.pathname === '/api/phones/relaunch' && req.method === 'POST') return json(res,200,await relaunchPhones());
     if (url.pathname === '/api/phones/camera' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyCameraFacing(b.facing)); }
+    if (url.pathname === '/api/configuration-review' && req.method === 'POST') return json(res,201,await createConfigurationReview());
+    if (url.pathname === '/api/configuration-review' && req.method === 'DELETE') { const b=await body(req); return json(res,200,await deleteConfigurationReview(b.token)); }
+    if (url.pathname === '/api/configuration-review/image' && req.method === 'GET') return serveConfigurationReviewImage(url,res);
     if (url.pathname === '/api/color-processing' && req.method === 'GET') return json(res,200,await colorFleetState());
     if (url.pathname === '/api/color-processing/apply' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyColorFleet(b.value || b)); }
     if (url.pathname === '/api/color-processing/reset' && req.method === 'POST') return json(res,200,await resetColorFleet());
@@ -2641,13 +2888,14 @@ const server = http.createServer(async (req,res) => {
       return res.end(data);
     }
     if (url.pathname === '/api/run' && req.method === 'POST') { const b=await body(req); runWorkflow(b.mode || 'full', b); return json(res,202,job); }
-    if (url.pathname === '/api/stop' && req.method === 'POST') { stopCharucoAutoCapture('stopped'); captureService.cancel(); if (human4dProcess) human4dProcess.kill(); if (dynamic4dProcess) dynamic4dProcess.kill(); return json(res,200,{ok:true}); }
+    if (url.pathname === '/api/stop' && req.method === 'POST') return json(res,200,await stopActiveWorkflows());
     if (url.pathname === '/api/splats') return json(res,200,{frames:splatFrames(),progress:latestSplatProgress()});
     if (url.pathname === '/api/playback-sessions' && req.method === 'GET') return json(res,200,playbackSessions());
     if (url.pathname === '/api/playback-frames' && req.method === 'GET') return json(res,200,playbackFrames(url.searchParams.get('session')));
     if (url.pathname === '/api/sync-frames' && req.method === 'GET') return json(res,200,latestSyncFrames(url.searchParams.get('session')));
     if (url.pathname === '/api/frame-file' && req.method === 'GET') return serveFrameFile(url,res);
     if (url.pathname === '/api/splat-file' && req.method === 'GET') return serveSplatFile(url,res);
+    if (url.pathname === '/api/splat-preview' && req.method === 'GET') return serveSplatPreview(url,req,res);
     const vendorFiles = {
       '/vendor/three.module.js': path.join(ROOT, 'node_modules', 'three', 'build', 'three.module.js'),
       '/vendor/OrbitControls.js': path.join(ROOT, 'node_modules', 'three', 'examples', 'jsm', 'controls', 'OrbitControls.js'),

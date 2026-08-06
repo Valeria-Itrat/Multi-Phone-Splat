@@ -23,6 +23,7 @@
       this.prefetchedUrls=new Map();
       this.prefetchLimit=Math.max(2,Number(options.prefetchLimit)||10);
       this.transitionMs=Math.max(80,Number(options.transitionMs)||120);
+      this.opacityBoost=1;
     }
 
     async initialize(){
@@ -101,6 +102,9 @@
         rotation:options.transform?.rotation||[0,0,0,1],
         scale:options.transform?.scale||[1,1,1]
       });
+      this.ensureOpacityBoostShader();
+      this.setDensity(this.density||1);
+      this.setOpacityBoost(this.opacityBoost);
       if(request!==this.requestSerial)return false;
       if(hadScene&&preserveView){
         const oldScene=this.viewer.splatMesh.getScene(0);
@@ -122,6 +126,11 @@
         }
         await this.viewer.removeSplatScenes([0],false);
       }
+      // Removing the previous scene rebuilds the splat material, so custom
+      // alpha-density uniforms must be installed again after every temporal swap.
+      this.ensureOpacityBoostShader();
+      this.setDensity(this.density||1);
+      this.setOpacityBoost(this.opacityBoost);
       this.currentUrl=url;
       this.sceneKey=nextSceneKey;
       this.count=this.viewer.splatMesh.getSplatCount();
@@ -151,9 +160,30 @@
     }
 
     setDensity(value=1){
-      const density=Math.max(.75,Math.min(2,Number(value)||1));
+      const density=Math.max(.75,Math.min(3,Number(value)||1));
       this.density=density;
       if(this.viewer?.splatMesh)this.viewer.splatMesh.setSplatScale(density);
+    }
+
+    setOpacityBoost(value=1){
+      this.opacityBoost=Math.max(1,Math.min(4,Number(value)||1));
+      const uniform=this.viewer?.splatMesh?.material?.uniforms?.opacityBoost;
+      if(uniform)uniform.value=this.opacityBoost;
+    }
+
+    ensureOpacityBoostShader(){
+      const material=this.viewer?.splatMesh?.material;
+      if(!material)return;
+      const opacityLine='float opacity = exp(-0.5 * A) * vColor.a;';
+      const boostedLine='float opacity = exp(-0.5 * A) * vColor.a * opacityBoost;';
+      if(!material.fragmentShader?.includes(boostedLine)){
+        if(!material.fragmentShader?.includes(opacityLine))return;
+        material.fragmentShader=material.fragmentShader
+          .replace('void main () {','uniform float opacityBoost;\nvoid main () {')
+          .replace(opacityLine,boostedLine);
+        material.needsUpdate=true;
+      }
+      if(!material.uniforms.opacityBoost)material.uniforms.opacityBoost={value:this.opacityBoost};
     }
 
     reset(){

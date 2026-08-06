@@ -161,6 +161,17 @@ def main() -> int:
     parser.add_argument("--output-root", help="Parent for frame-* PLY outputs")
     parser.add_argument("--frame-folder", help="Process only this frame folder in batch mode")
     parser.add_argument("--overwrite-existing", action="store_true")
+    parser.add_argument(
+        "--preview-video",
+        action="store_true",
+        help="Render a fixed-camera MP4 alongside the per-frame PLY sequence",
+    )
+    parser.add_argument("--preview-fps", type=float, default=15.0)
+    parser.add_argument(
+        "--preview-only",
+        action="store_true",
+        help="Build/rebuild the preview MP4 without overwriting existing PLY files",
+    )
     parser.add_argument("--model-dir", default="depth-anything/DA3-GIANT-1.1")
     parser.add_argument("--process-res", type=int, default=504)
     parser.add_argument("--process-res-method", default="upper_bound_resize")
@@ -192,6 +203,10 @@ def main() -> int:
     if single_mode == batch_mode or (single_mode and not (args.image_dir and args.output_dir)) or (batch_mode and not (args.image_root and args.output_root)):
         parser.error("provide either --image-dir/--output-dir or --image-root/--output-root")
     selected_camera_ids = [item.strip().lower() for item in (args.camera_ids or "").split(",") if item.strip()]
+    if args.preview_only:
+        args.preview_video = True
+    if args.preview_video and not batch_mode:
+        parser.error("--preview-video requires --image-root/--output-root batch mode")
 
     da3_root = Path(args.da3_root)
     sys.path.insert(0, str(da3_root / "src"))
@@ -225,6 +240,10 @@ def main() -> int:
     from depth_anything_3.services.inference_service import InferenceService
     from depth_anything_3.utils.export.gs import export_to_gs_ply
     import numpy as np
+    preview_writer = None
+    preview_path = Path(args.output_root).resolve() / "da3-preview.mp4" if args.preview_video else None
+    preview_partial = preview_path.with_name("da3-preview.partial.mp4") if preview_path else None
+    preview_frames = []
     service = None if args.validate_calibration_only else InferenceService(args.model_dir, args.device)
     reference_extrinsics = reference_intrinsics = None
     reference_camera_ids = None
@@ -247,7 +266,7 @@ def main() -> int:
             batch_mode and not args.calibration_summary and args.reuse_estimated_poses
             and reference_extrinsics is None
         )
-        if batch_mode and not args.overwrite_existing and output_exists and not needs_reference:
+        if batch_mode and not args.overwrite_existing and output_exists and not needs_reference and not args.preview_video:
             print("Existing Gaussian PLY found; skipping completed frame")
             continue
         with tempfile.TemporaryDirectory(prefix="da3-input-") as temporary_dir:
@@ -295,6 +314,30 @@ def main() -> int:
                 use_ray_pose=extrinsics is None,
                 ref_view_strategy=args.ref_view_strategy, infer_gs=True,
             )
+            if args.preview_video:
+                import imageio_ffmpeg
+                from PIL import Image, ImageOps
+                processed_height, processed_width = prediction.depth.shape[-2:]
+                with Image.open(image_paths[0]) as source_image:
+                    oriented_image = ImageOps.exif_transpose(source_image)
+                    preview_scale = 504.0 / max(oriented_image.size)
+                    processed_width = max(2, int(oriented_image.width * preview_scale) // 2 * 2)
+                    processed_height = max(2, int(oriented_image.height * preview_scale) // 2 * 2)
+                    rgb = np.ascontiguousarray(oriented_image.convert("RGB").resize(
+                        (processed_width, processed_height), Image.Resampling.LANCZOS
+                    ))
+                if preview_writer is None:
+                    preview_path.parent.mkdir(parents=True, exist_ok=True)
+                    preview_partial.unlink(missing_ok=True)
+                    preview_writer = imageio_ffmpeg.write_frames(
+                        str(preview_partial), (processed_width, processed_height),
+                        fps=args.preview_fps, codec="libx264", pix_fmt_in="rgb24",
+                        output_params=["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-crf", "18"],
+                    )
+                    preview_writer.send(None)
+                preview_writer.send(rgb)
+                preview_frames.append({"index": frame_index - 1, "folder": image_dir.name})
+                print(f"Preview video frame ready: {frame_index}/{len(frames)}")
             if (not args.calibration_summary and args.reuse_estimated_poses
                     and reference_extrinsics is None):
                 reference_extrinsics = homogeneous_extrinsics(prediction.extrinsics)
@@ -325,6 +368,8 @@ def main() -> int:
             if output_exists and not args.overwrite_existing:
                 print("Reference poses recovered; retaining existing Gaussian PLY")
                 continue
+            if args.preview_only:
+                continue
             output_dir.mkdir(parents=True, exist_ok=True)
             export_to_gs_ply(prediction, str(output_dir))
             if not (output_dir / "gs_ply" / "0000.ply").is_file():
@@ -332,6 +377,20 @@ def main() -> int:
             persistent_metadata = {key: value for key, value in metadata.items() if key != "undistortedImages"}
             (output_dir / "calibrated-inputs.json").write_text(json.dumps(persistent_metadata, indent=2), encoding="utf-8")
             print(f"Gaussian PLY ready: {output_dir / 'gs_ply' / '0000.ply'}")
+    if preview_writer is not None:
+        preview_writer.close()
+        preview_path.unlink(missing_ok=True)
+        preview_partial.replace(preview_path)
+        (preview_path.parent / "da3-preview.json").write_text(json.dumps({
+            "schemaVersion": 1,
+            "kind": "da3-fixed-camera-preview",
+            "fps": args.preview_fps,
+            "viewMode": "fixed-source-camera",
+            "cameraId": selected_camera_ids[0] if selected_camera_ids else "first-camera",
+            "frameCount": len(preview_frames),
+            "frames": preview_frames,
+        }, indent=2), encoding="utf-8")
+        print(f"DA3 preview video ready: {preview_path}")
     return 0
 
 

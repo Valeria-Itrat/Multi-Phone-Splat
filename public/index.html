@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Synced Splat Control | Rice EXP LAB</title>
-  <link rel="stylesheet" href="/styles.css?v=0.2.7">
+  <link rel="stylesheet" href="/styles.css?v=0.2.8">
   <link rel="stylesheet" href="/gateway.css?v=0.3">
   <link rel="stylesheet" href="/controls.css?v=0.2.2">
   <link rel="stylesheet" href="/viewer.css?v=0.1.1">
@@ -191,12 +191,12 @@
                 <div class="calibration-run-actions"><button class="primary-action" id="runFullArrayRecalibrationBtn">CAPTURE + RECALIBRATE ALL CAMERAS</button></div>
               </section>
               <section class="tool-panel">
-                <div class="panel-heading"><div><span>ARRAY CANDIDATE</span><h2>Review and activate together</h2></div><b id="fullArrayActiveState">NOT ACTIVE</b></div>
+                <div class="panel-heading"><div><span>DERIVED PROFILE</span><h2>Review and create separately</h2></div><b id="fullArrayActiveState">NOT CREATED</b></div>
                 <div class="calibration-form recalibration-review-form">
                   <label>RECORDED ARRAY RESULT<select id="fullArrayResultSelect"></select></label>
                 </div>
                 <div class="calibration-quality-list" id="fullArrayRecalibrationOutput"><p class="empty-state">Capture one synchronized image from every camera with the fixed AprilTags visible.</p></div>
-                <div class="calibration-run-actions"><button id="promoteFullArrayRecalibrationBtn" disabled>USE ALL POSES FOR SPLATS</button></div>
+                <div class="calibration-run-actions"><button id="promoteFullArrayRecalibrationBtn" disabled>CREATE NEW POSE PROFILE</button></div>
               </section>
             </div>
           </div>
@@ -333,6 +333,7 @@
         <nav class="section-tabs splat-workflow-tabs" aria-label="Splat workflow">
           <button class="active" data-splat-tab="splatGen">SPLAT GEN</button>
           <button data-splat-tab="pseudo4dGen">DA3 PSEUDO-4D</button>
+          <button data-splat-tab="da3Review">DA3 REVIEW</button>
           <button data-splat-tab="splatReview">SPLAT REVIEW</button>
         </nav>
         <div id="splatWorkflowPanels" class="workflow-panel-host"></div>
@@ -353,17 +354,37 @@
             <label><span class="field-name">INPUT SESSION</span><b id="splatInputStatus"></b><select id="splatInputSession"></select></label>
             <label><span class="field-name">FRAME SCOPE</span><select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select></label>
             <label><span class="field-name">FRAME</span><select id="splatInputFrame"></select></label>
-            <label><span class="field-name">TAG 0 CALIBRATION</span><select id="splatCalibrationSession"></select><b id="splatCalibrationStatus"></b></label>
-            <label><span><input id="useCalibratedCameras" type="checkbox" checked><i>USE CALIBRATED INTRINSICS + POSES</i></span></label>
-            <label><span class="field-name">COLOR PROFILE</span><select id="splatPhotometricProfile"></select><b id="splatPhotometricStatus"></b></label>
-            <label><span><input id="usePhotometricProfile" type="checkbox"><i>APPLY COLORCHECKER PROFILE</i></span></label>
+            <label><span class="field-name">POSE SOURCE</span><select id="splatPoseSource"><option value="calibrated">MY TAG 0 CALIBRATION</option><option value="estimated">DA3 ESTIMATED POSES</option></select><b id="splatCalibrationStatus"></b></label>
+            <label><span class="field-name">TAG 0 CALIBRATION</span><select id="splatCalibrationSession"></select></label>
+            <fieldset class="da3-camera-picker"><legend>CAMERAS USED BY DA3</legend><div id="splatCameraChoices"></div><small id="splatCameraStatus"></small></fieldset>
           </div>
+          <div hidden aria-hidden="true"><input id="useCalibratedCameras" type="checkbox" checked><select id="splatPhotometricProfile"></select><b id="splatPhotometricStatus"></b><input id="usePhotometricProfile" type="checkbox"></div>
           <div class="compact-actions">
             <button id="refreshSplatInputs" data-tooltip="Reload transferred sessions and available DA3 frames">REFRESH INPUTS</button>
             <button id="captureSingleSplatFrame" data-tooltip="Capture one synchronized instant without starting reconstruction">CAPTURE + TRANSFER 1 FRAME</button>
             <button id="computePseudo4dBtn" class="primary-action" data-tooltip="Generate one independent DA3 Gaussian PLY for every selected frame">GENERATE DA3 PSEUDO-4D SPLATS</button>
           </div>
         </section>
+      </section>
+
+      <section id="da3Review" class="view">
+        <div class="view-heading">
+          <div><span class="kicker">DEDICATED PSEUDO-4D VIEWER</span><h1>DA3 temporal review</h1></div>
+          <div class="playback-tools">
+            <label>DA3 SESSION<select id="da3ReviewSession" aria-label="DA3 review session"></select></label>
+            <label>PLAYBACK RATE<select id="da3ReviewRate" aria-label="DA3 playback rate"><option value="2">2 FPS</option><option value="4" selected>4 FPS</option><option value="6">6 FPS</option><option value="8">8 FPS</option></select></label>
+            <label>SCENE UP<select id="da3ReviewUp" aria-label="DA3 scene up"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
+            <button id="refreshDa3Review">REFRESH</button>
+          </div>
+        </div>
+        <div class="pseudo4d-notice"><b>DA3 PSEUDO-4D</b><span>Independent splat per timestamp with persistent free-view, sequential buffering, canonical stabilization, and smooth equal-power cross-fade. This is separate from the official 4DGS viewer.</span></div>
+        <div class="player da3-temporal-player">
+          <div id="da3ReviewCanvas" class="splat-canvas-host"></div>
+          <div class="player-top"><span id="da3ReviewScene">NO DA3 SESSION</span><span id="da3ReviewStatus">WAITING FOR SPLATS</span></div>
+          <div class="viewer-empty" id="da3ReviewEmpty">SELECT A DA3 SPLAT SESSION</div>
+          <div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM / CAMERA REMAINS FIXED THROUGH TIME</div>
+        </div>
+        <div class="timeline da3-review-timeline"><button id="da3ReviewPrev">PREV</button><button id="da3ReviewPlay">PLAY</button><span id="da3ReviewTime">00:00.000</span><input type="range" id="da3ReviewTimeline" min="0" max="0" value="0" aria-label="DA3 temporal frame"><span id="da3ReviewFrame">0 / 0</span><button id="da3ReviewNext">NEXT</button><button id="da3ReviewReset">RESET VIEW</button></div>
       </section>
 
       <section id="splatGen" class="view">
@@ -497,6 +518,7 @@
           <label><input id="alignBeforeCapture" type="checkbox" checked><span>ALIGN BEFORE CAPTURE</span></label>
           <label><input id="wakeBeforeCapture" type="checkbox"><span>WAKE / RELAUNCH FIRST</span></label>
         </div>
+        <button id="reviewConfigurationBtn" class="configuration-review-button" type="button">REVIEW CONFIGURATION</button>
       </section>
 
       <section class="rail-section action-panel">
@@ -543,6 +565,15 @@
         <b>VERSION 0.2</b>
       </div>
       <pre id="dialogProcessLogs">Ready for configuration or synchronization.</pre>
+    </div>
+  </dialog>
+
+  <dialog id="configurationReviewDialog" class="configuration-review-dialog">
+    <div class="configuration-review-window">
+      <header class="modal-head"><div><span>QUICK COLOR CHECK</span><h2>Configuration review</h2></div></header>
+      <p id="configurationReviewSummary">Capturing one independent JPEG from each selected phone. No time synchronization is used.</p>
+      <div id="configurationReviewGrid" class="configuration-review-grid"><div class="configuration-review-loading">CAPTURING CAMERAS...</div></div>
+      <footer><span>Temporary images are deleted from the PC and phones when you confirm.</span><button id="configurationReviewOkBtn" class="primary-action" type="button" disabled>OK / DELETE IMAGES</button></footer>
     </div>
   </dialog>
 
@@ -667,10 +698,11 @@
   </dialog>
   <div id="toast"></div>
   <script type="importmap">{"imports":{"three":"/vendor/three.module.js"}}</script>
-  <script src="/splat-viewer.js?v=0.2.5"></script>
+  <script src="/splat-viewer.js?v=0.2.6"></script>
+  <script src="/da3-review.js?v=0.1.0"></script>
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
   <script src="/skeleton-viewer.js?v=0.2"></script>
-  <script src="/app.js?v=0.2.16"></script>
+  <script src="/app.js?v=0.2.18"></script>
 </body>
 </html>

@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'public', 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'public', 'app.js'), 'utf8');
 const splatViewer = fs.readFileSync(path.join(root, 'public', 'splat-viewer.js'), 'utf8');
+const da3Review = fs.readFileSync(path.join(root, 'public', 'da3-review.js'), 'utf8');
 const pointCloudViewer = fs.readFileSync(path.join(root, 'public', 'point-cloud-viewer.js'), 'utf8');
 const processLog = fs.readFileSync(path.join(root, 'public', 'process-log.html'), 'utf8');
 const participantPreview = fs.readFileSync(path.join(root, 'public', 'participant-preview.html'), 'utf8');
@@ -74,7 +75,15 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.16/);
+  assert.match(html, /app\.js\?v=0\.2\.18/);
+});
+
+test('capture settings expose a disposable configuration review grid', () => {
+  assert.match(html, /id="reviewConfigurationBtn"/);
+  assert.match(html, /id="configurationReviewDialog"/);
+  assert.match(html, /id="configurationReviewGrid"/);
+  assert.match(app, /\/api\/configuration-review/);
+  assert.match(app, /closeConfigurationReview/);
 });
 
 test('participant preview uses a dedicated non-rig phone and mirrors capture state', () => {
@@ -135,6 +144,8 @@ test('calibration view solves transferred sessions and exposes quick camera reca
   assert.match(app, /ACTIVE FOR SPLATS/);
   assert.match(server, /promoteQuickRecalibration/);
   assert.match(server, /promoteFullArrayRecalibration/);
+  assert.match(server, /full-array-derived-profile/);
+  assert.match(html, /CREATE NEW POSE PROFILE/);
   assert.match(server, /Only a READY recalibration result/);
   assert.match(server, /poseUpdateHistory/);
   assert.match(server, /extrinsics-before-/);
@@ -176,24 +187,30 @@ test('frame review selects any transferred volumetric capture', () => {
   assert.match(app, /\/api\/splat-inputs\$\{query\}/);
 });
 
-test('splat generation can use tag0 calibrated camera geometry', () => {
-  for (const id of ['splatCalibrationSession', 'useCalibratedCameras', 'splatCalibrationStatus']) {
+test('DA3 generation selects cameras and supports calibrated or estimated poses', () => {
+  for (const id of ['splatCalibrationSession', 'useCalibratedCameras', 'splatCalibrationStatus', 'splatPoseSource', 'splatCameraChoices', 'splatCameraStatus']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /useCalibratedCameras/);
   assert.match(app, /calibrationSessionId/);
+  assert.match(app, /selectedDa3CameraIds/);
+  assert.match(app, /cameraIds/);
   assert.match(server, /splatCalibrationSummary/);
   assert.match(server, /calibrationSummary/);
   assert.match(workflow, /CalibrationSummary/);
   assert.match(workflow, /--calibration-summary/);
+  assert.match(workflow, /--camera-ids/);
   assert.match(da3Runner, /cameraFromReferenceTag/);
   assert.match(da3Runner, /cv2\.undistort/);
   assert.match(da3Runner, /extrinsics=extrinsics/);
   assert.match(da3Runner, /intrinsics=intrinsics/);
+  assert.match(da3Runner, /use_ray_pose=extrinsics is None/);
+  assert.match(da3Runner, /da3-reference-camera-poses\.json/);
+  assert.match(da3Runner, /--camera-ids/);
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {
-  assert.match(html, /splat-viewer\.js\?v=0\.2\.5/);
+  assert.match(html, /splat-viewer\.js\?v=0\.2\.6/);
   assert.match(html, /type="importmap"/);
   assert.match(html, /id="splatCanvas" class="splat-canvas-host"/);
   assert.match(html, /<script src="\/app\.js/);
@@ -222,7 +239,7 @@ test('splat review renders native Gaussian PLY outputs without converting the da
   assert.match(splatViewer, /setSplatScale\(density\)/);
 });
 
-test('ColorChecker profiles are generated per camera and optionally applied before DA3', () => {
+test('ColorChecker profiles remain available independently from DA3 reconstruction', () => {
   for (const id of ['photometricSessionSelect', 'photometricIntervalSec', 'startPhotometricCaptureBtn', 'resumePhotometricCaptureBtn', 'togglePhotometricCaptureBtn', 'finishPhotometricCaptureBtn', 'runPhotometricBtn', 'photometricCameraQuality', 'splatPhotometricProfile', 'usePhotometricProfile']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
@@ -237,11 +254,27 @@ test('ColorChecker profiles are generated per camera and optionally applied befo
   assert.match(server, /schedulePhotometricAutoCapture/);
   assert.match(server, /pendingSamples/);
   assert.match(server, /captureService\.run\('photometric-transfer'/);
-  assert.match(backend, /-PhotometricProfile/);
-  assert.match(workflow, /--photometric-profile/);
+  assert.doesNotMatch(backend, /-PhotometricProfile/);
+  assert.doesNotMatch(workflow, /--photometric-profile/);
   assert.match(photometricCalibrator, /cv2\.mcc\.MCC24/);
   assert.match(photometricCalibrator, /mcc24-srgb-channel-affine/);
-  assert.match(da3Runner, /apply_photometric_profile/);
+  assert.doesNotMatch(da3Runner, /apply_photometric_profile/);
+  assert.doesNotMatch(da3Runner, /gs_video/);
+  assert.match(da3Runner, /export_to_gs_ply\(prediction/);
+});
+
+test('DA3 review uses an independent smooth temporal free-view player', () => {
+  for (const id of ['da3Review', 'da3ReviewCanvas', 'da3ReviewSession', 'da3ReviewRate', 'da3ReviewTimeline', 'da3ReviewPlay', 'da3ReviewReset']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(html, /da3-review\.js\?v=0\.1\.0/);
+  assert.match(splatViewer, /this\.transitionMs/);
+  assert.match(da3Review, /transitionMs:320/);
+  assert.match(da3Review, /BUFFERING \+ CROSS-FADING NEXT FRAME/);
+  assert.match(da3Review, /prefetchLimit:10/);
+  assert.match(da3Review, /for\(let offset=1;offset<=10;offset\+\+\)/);
+  assert.match(splatViewer, /URL\.createObjectURL/);
+  assert.doesNotMatch(da3Review, /elapsedFrames/);
 });
 
 test('splat generation explicitly selects capture session and frame scope', () => {

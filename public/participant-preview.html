@@ -4,20 +4,27 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Participant Preview | EXP LAB</title>
-  <link rel="stylesheet" href="/participant-preview.css?v=0.3">
+  <link rel="stylesheet" href="/participant-preview.css?v=0.5">
 </head>
 <body class="ready">
   <main>
     <iframe id="participantVideo" title="Participant live preview" allow="autoplay; fullscreen" scrolling="no"></iframe>
     <div class="shade" aria-hidden="true"></div>
     <header><strong>EXP LAB</strong><div><span id="streamState">CONNECTING PREVIEW</span><button id="wakePhoneBtn">WAKE PHONE</button></div></header>
+    <aside class="image-controls" aria-label="Preview image controls">
+      <div class="image-controls-title"><span>PREVIEW IMAGE</span><button id="resetImageBtn">RESET</button></div>
+      <label><span>BRIGHTNESS <output id="brightnessValue">100%</output></span><input id="previewBrightness" type="range" min="50" max="250" value="100" step="5"></label>
+      <label><span>CONTRAST <output id="contrastValue">100%</output></span><input id="previewContrast" type="range" min="50" max="180" value="100" step="5"></label>
+      <label><span>SATURATION <output id="saturationValue">100%</output></span><input id="previewSaturation" type="range" min="0" max="200" value="100" step="5"></label>
+      <small>DISPLAY ONLY - CAPTURE DATA IS NOT CHANGED</small>
+    </aside>
     <section class="capture-signal" aria-live="assertive">
       <i></i>
       <h1 id="captureLabel">READY</h1>
       <p id="captureDetail">Enter the rig and face forward</p>
     </section>
-    <footer><span>REFERENCE VIEW · NOT PART OF THE CAPTURE ARRAY</span><time id="previewClock">00:00:00</time></footer>
+    <footer><span>REFERENCE VIEW - NOT PART OF THE CAPTURE ARRAY</span><time id="previewClock">00:00:00</time></footer>
   </main>
-  <script src="/participant-preview.js?v=0.3"></script>
+  <script src="/participant-preview.js?v=0.4"></script>
 </body>
 </html>

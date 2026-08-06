@@ -620,7 +620,9 @@ if (-not $SkipDa3) {
             "--output-root", $activeSplatDir,
             "--process-res", "$Da3ProcessRes",
             "--process-res-method", $Da3ProcessResMethod,
-            "--ref-view-strategy", $Da3RefViewStrategy
+            "--ref-view-strategy", $Da3RefViewStrategy,
+            "--preview-video",
+            "--preview-fps", "15"
         )
         if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) { $da3Args += @("--frame-folder", $FrameFolder) }
         if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {

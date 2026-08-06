@@ -4,6 +4,36 @@ const wakeButton = document.querySelector('#wakePhoneBtn');
 let videoUrl = '';
 let lastCaptureState = null;
 let audioContext = null;
+const IMAGE_SETTINGS_KEY = 'participant-preview-image-v1';
+const imageControls = {
+  brightness: document.querySelector('#previewBrightness'),
+  contrast: document.querySelector('#previewContrast'),
+  saturation: document.querySelector('#previewSaturation')
+};
+
+function applyImageSettings(save = true) {
+  const settings = Object.fromEntries(Object.entries(imageControls).map(([name, input]) => [name, Number(input.value)]));
+  video.style.filter = `brightness(${settings.brightness}%) contrast(${settings.contrast}%) saturate(${settings.saturation}%)`;
+  document.querySelector('#brightnessValue').textContent = `${settings.brightness}%`;
+  document.querySelector('#contrastValue').textContent = `${settings.contrast}%`;
+  document.querySelector('#saturationValue').textContent = `${settings.saturation}%`;
+  if (save) localStorage.setItem(IMAGE_SETTINGS_KEY, JSON.stringify(settings));
+}
+
+function loadImageSettings() {
+  try {
+    const settings = JSON.parse(localStorage.getItem(IMAGE_SETTINGS_KEY) || '{}');
+    for (const [name, input] of Object.entries(imageControls)) {
+      if (Number.isFinite(Number(settings[name]))) input.value = settings[name];
+    }
+  } catch {}
+  applyImageSettings(false);
+}
+
+function resetImageSettings() {
+  for (const input of Object.values(imageControls)) input.value = 100;
+  applyImageSettings();
+}
 
 function enableAudio() {
   const AudioContext = window.AudioContext || window.webkitAudioContext;
@@ -46,7 +76,7 @@ async function refresh() {
     document.body.className = captureState;
     document.querySelector('#captureLabel').textContent = data.capture?.label || 'READY';
     document.querySelector('#captureDetail').textContent = data.capture?.detail || '';
-    streamState.textContent = data.ready ? `LIVE PREVIEW · ${data.ip}` : `WAITING FOR VIDEO · ${data.ip}`;
+    streamState.textContent = data.ready ? `LIVE PREVIEW - ${data.ip}` : `WAITING FOR VIDEO - ${data.ip}`;
   } catch {
     streamState.textContent = 'CONTROL CONNECTION LOST';
   }
@@ -60,14 +90,17 @@ async function wakePhone() {
   try {
     const response = await fetch('/api/participant-preview/wake', { method:'POST', headers:{ 'Content-Type':'application/json' }, body:'{}' });
     if (!response.ok) throw new Error((await response.json()).error || 'Unable to wake phone');
-    streamState.textContent = 'PHONE AWAKE · WAITING FOR VIDEO';
+    streamState.textContent = 'PHONE AWAKE - WAITING FOR VIDEO';
   } catch (error) { streamState.textContent = error.message.toUpperCase(); }
   finally { wakeButton.disabled = false; wakeButton.textContent = 'WAKE PHONE'; }
 }
 
 setInterval(refresh, 300);
 wakeButton.addEventListener('click', wakePhone);
+for (const input of Object.values(imageControls)) input.addEventListener('input', applyImageSettings);
+document.querySelector('#resetImageBtn').addEventListener('click', resetImageSettings);
 window.addEventListener('pointerdown', enableAudio, { once:true });
 window.addEventListener('keydown', enableAudio, { once:true });
 setInterval(() => { document.querySelector('#previewClock').textContent = new Date().toLocaleTimeString('en-US', { hour12:false }); }, 1000);
 refresh();
+loadImageSettings();
