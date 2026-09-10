@@ -24,25 +24,41 @@ py -3.11 --version
 adb version
 ```
 
-### Clone the repositories
+### Clone this repository
 
 ```powershell
 git clone https://github.com/rice-exp-lab/Multi-Phone-Splat.git
-git clone https://github.com/rice-exp-lab/CameraScope.git
-
 cd Multi-Phone-Splat
-git switch codex/charuco-calibration
 ```
 
-The calibration work currently lives on `codex/charuco-calibration`. The branch
-switch is no longer needed after those changes are merged into the default
-branch.
+### Install external repositories
+
+CameraScope and the official Gaussian Splatting implementations are external
+dependencies. Clone them outside `Multi-Phone-Splat`; do not copy or commit
+their repositories under this project:
+
+```powershell
+New-Item -ItemType Directory -Force C:\Users\EXP_Research\repo
+git clone https://github.com/rice-exp-lab/CameraScope.git C:\Users\EXP_Research\repo\CameraScope
+git clone --recursive https://github.com/graphdeco-inria/gaussian-splatting.git C:\Users\EXP_Research\repo\gaussian-splatting
+git clone --recursive https://github.com/hustvl/4DGaussians.git C:\Users\EXP_Research\repo\4DGaussians
+```
+
+Install each upstream project in its own Python environment following its
+official instructions. Configure their local paths in the dashboard or the
+corresponding JSON configuration. These repositories and environments are not
+part of this Git repository; a fresh checkout recreates them from their official
+upstream sources.
+
+COLMAP is also an external dependency. Install it system-wide or unpack a local
+distribution under `tools\colmap-<version>`. Local COLMAP binaries and downloaded
+archives are intentionally ignored by Git.
 
 Depth-Anything-3 is optional when the PC is used only for capture, transfer, and
 calibration. Clone and install it before using splat generation:
 
 ```powershell
-git clone https://github.com/ByteDance-Seed/Depth-Anything-3.git
+git clone https://github.com/ByteDance-Seed/Depth-Anything-3.git C:\Users\EXP_Research\repo\Depth-Anything-3
 ```
 
 Follow the upstream Depth-Anything-3 installation instructions to create its

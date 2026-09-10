@@ -6,5 +6,19 @@ node_modules/
 npm-debug.log*
 *.log
 .vs/
+.tmp/
+.pytest_cache/
+.venv-*/
 .venv-calibration/
 __pycache__/
+**/__pycache__/
+
+# Local datasets, experiments, and generated reconstruction outputs
+experiments/
+
+# Upstream repositories are installed dependencies, not vendored source
+third_party/
+
+# Downloaded COLMAP distributions and archives
+tools/colmap-*/
+tools/colmap-*.zip
