@@ -4,6 +4,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const dgram = require('dgram');
+const { CalibrationPipeline } = require('./lib/calibration-pipeline');
 const { buildStabilization } = require('./lib/pseudo4d-review');
 const { CAPTURE_STAGES, CameraScopeCaptureService, parseCliJson, selectedPhones } = require('./lib/camerascope-capture');
 const {
@@ -74,14 +75,7 @@ const PARTICIPANT_PREVIEW_ROUTE = {
 const execFileAsync = promisify(execFile);
 const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
 const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
-const CALIBRATION_SCRIPTS = {
-  intrinsics:path.join(ROOT, 'scripts', 'calibration', '01_calibrate_intrinsics.py'),
-  extrinsics:path.join(ROOT, 'scripts', 'calibration', '02_calibrate_extrinsics.py'),
-  audit:path.join(ROOT, 'scripts', 'calibration', '00_audit_observation_geometry.py'),
-  diagnoseK1:path.join(ROOT, 'scripts', 'calibration', '01_diagnose_k1_model.py'),
-  filterK1:path.join(ROOT, 'scripts', 'calibration', '01_filter_k1_observations.py'),
-  exportSelection:path.join(ROOT, 'scripts', 'calibration', '02_export_k1_selection.py')
-};
+const calibrationPipeline = new CalibrationPipeline({ workspaceRoot:ROOT, pythonExecutable:CALIBRATION_PYTHON });
 const HUMAN4D_SCRIPT = path.join(ROOT, 'scripts', 'run_human4d.py');
 const HUMAN4D_CONFIG = path.join(ROOT, 'config', 'human4d-baseline.json');
 const DYNAMIC4D_SCRIPT = path.join(ROOT, 'scripts', 'run_dynamic4d.py');
@@ -1692,67 +1686,15 @@ function calibrationState() {
 
 function runCalibrationSolve(value = {}) {
   if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
-  if (!fs.existsSync(CALIBRATION_PYTHON)) throw new Error('Calibration Python environment is not installed');
   const session = calibrationSessionById(value.sessionId);
   if (session.status !== 'captured') throw new Error('Finish and transfer the open ChArUco session before solving calibration');
-  for (const script of Object.values(CALIBRATION_SCRIPTS)) if (!fs.existsSync(script)) throw new Error(`Calibration stage is missing: ${path.basename(script)}`);
+  calibrationPipeline.validateInstallation();
   calibrationJob = {
     state: 'running', mode: 'solve', phase: 'Detecting ChArUco boards and solving rig geometry',
     sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
   };
-  const options = { cwd: ROOT, windowsHide: true, timeout: 15 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 };
-  const analysisDirectory = path.join(session.directory, 'analysis');
-  const outputDirectory = path.join(analysisDirectory, 'calibration-k1-filtered');
-  const auditPath = path.join(analysisDirectory, 'observation-geometry-audit.json');
-  const diagnosticPath = path.join(analysisDirectory, 'intrinsic-k1-diagnostic.json');
-  const filteredPath = path.join(analysisDirectory, 'intrinsic-k1-filtered-diagnostic.json');
-  const selectionPath = path.join(analysisDirectory, 'intrinsic-k1-observation-selection.json');
-  const intrinsicsPath = path.join(outputDirectory, 'intrinsics.json');
-  const extrinsicsPath = path.join(outputDirectory, 'extrinsics-camera-frame.json');
-  const summaryPath = path.join(outputDirectory, 'calibration-summary.json');
   (async () => {
-    fs.mkdirSync(outputDirectory, { recursive:true });
-    calibrationJob.phase = 'Stage 1/6: auditing ChArUco observation geometry';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.audit, '--session', session.sessionPath, '--min-corners', '9', '--output', auditPath], options);
-    calibrationJob.phase = 'Stage 2/6: diagnosing K1 intrinsic stability';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.diagnoseK1, '--session', session.sessionPath, '--min-corners', '9', '--splits', '40', '--train-fraction', '0.70', '--seed', '20260903', '--output', diagnosticPath], options);
-    calibrationJob.phase = 'Stage 3/6: filtering observations per camera and pose';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.filterK1, '--session', session.sessionPath, '--min-corners', '9', '--absolute-threshold-px', '1.2', '--sigma', '3.0', '--max-reject-fraction', '0.15', '--iterations', '3', '--output', filteredPath], options);
-    calibrationJob.phase = 'Stage 4/6: exporting the accepted observation selection';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.exportSelection, '--diagnostic', filteredPath, '--output', selectionPath], options);
-    calibrationJob.phase = 'Stage 5/6: solving filtered K1 intrinsics';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.intrinsics, '--session', session.sessionPath, '--selection', selectionPath, '--model', 'pinhole_k1', '--min-corners', '9', '--output', intrinsicsPath], options);
-    calibrationJob.phase = 'Stage 6/6: solving rig extrinsics relative to cam-1';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.extrinsics, '--session', session.sessionPath, '--intrinsics', intrinsicsPath, '--selection', selectionPath, '--reference-camera', 'cam-1', '--min-corners', '9', '--max-pnp-rms-px', '2.0', '--max-pair-translation-m', '0.05', '--max-pair-rotation-deg', '5.0', '--output', extrinsicsPath], options);
-    const intrinsics = readJsonFile(intrinsicsPath);
-    const extrinsics = readJsonFile(extrinsicsPath);
-    const selection = readJsonFile(selectionPath);
-    const cameras = session.cameras.map(camera => camera.id);
-    const cameraQuality = Object.fromEntries(cameras.map(cameraId => {
-      const intrinsic = intrinsics.cameras?.[cameraId] || {};
-      const extrinsic = extrinsics.cameras?.[cameraId] || {};
-      const decisions = selection.cameras?.[cameraId] || {};
-      const boardRows = (extrinsics.boardPoseQuality || []).filter(row => row.cameraId === cameraId);
-      return [cameraId, {
-        validViews:intrinsic.validViews || 0,
-        rejectedIntrinsicViews:(decisions.rejected || []).length,
-        rmsReprojectionErrorPx:intrinsic.rmsReprojectionErrorPx ?? null,
-        intrinsicsStatus:intrinsic.status || 'unavailable',
-        extrinsicsStatus:extrinsic.status || 'unavailable',
-        acceptedBoardPoses:boardRows.filter(row => row.accepted).length,
-        rejectedBoardPoses:boardRows.filter(row => !row.accepted).length
-      }];
-    }));
-    const result = {
-      schemaVersion:2, createdAt:new Date().toISOString(), sessionId:session.id,
-      status:extrinsics.connected && cameras.every(id => intrinsics.cameras?.[id]?.solved) ? 'ready' : 'provisional',
-      referenceCameraId:'cam-1', coordinateFrame:'camera:cam-1', poseConvention:'cameraFromReferenceCamera',
-      intrinsicsSolved:cameras.filter(id => intrinsics.cameras?.[id]?.solved).length,
-      extrinsicsSolved:cameras.filter(id => extrinsics.cameras?.[id]?.solved).length,
-      cameraQuality,
-      outputs:{ audit:auditPath, diagnostic:diagnosticPath, filteredDiagnostic:filteredPath, selection:selectionPath, intrinsics:intrinsicsPath, extrinsics:extrinsicsPath, summary:summaryPath }
-    };
-    fs.writeFileSync(summaryPath, JSON.stringify(result, null, 2), 'utf8');
+    const result = await calibrationPipeline.run({ session, onPhase:phase => { calibrationJob.phase = phase; } });
     markCharucoSessionSolved(ROOT, config.outputRoot, session.id);
     calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Filtered cam-1 calibration outputs generated', completedAt: new Date().toISOString(), result };
   })().catch(error => {

@@ -2,7 +2,9 @@
 
 The application uses a single ChArUco calibration path. The resulting rig coordinate system is fixed to `cam-1`; no validation or recalibration stage modifies camera poses.
 
-The **Solve Calibration** action in the web interface runs these stages:
+The **Solve Calibration** action in the web interface delegates to
+`lib/calibration-pipeline.js`, which owns the parameters, stage order, Python
+process execution, progress messages, output paths, and final summary. It runs:
 
 1. `00_audit_observation_geometry.py` audits coverage and pose diversity.
 2. `01_diagnose_k1_model.py` measures K1 intrinsic stability on held-out subsets.
