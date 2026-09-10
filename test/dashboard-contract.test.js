@@ -64,6 +64,7 @@ test('dashboard exposes three primary areas and three device workflow tabs', () 
   assert.match(html, /rice-university-horizontal-blue\.svg/);
   assert.match(html, /SYNCED SPLAT CONTROL/);
   assert.match(html, /EXP LAB/);
+  assert.match(html, /data-calibration-panel="results"[\s\S]*?<\/div>\s*<\/section>\s*<section id="synchronization"/);
 });
 
 test('dashboard exposes versioning and a live pop-out process log', () => {
