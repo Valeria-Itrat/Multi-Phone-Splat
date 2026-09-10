@@ -69,8 +69,6 @@
         <nav class="calibration-tabs" aria-label="Calibration sections">
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
           <button data-calibration-tab="results">SOLVE CALIBRATION</button>
-          <button data-calibration-tab="quick-recalibration">QUICK RECALIBRATION</button>
-          <button data-calibration-tab="validate">VALIDATE CALIBRATION</button>
         </nav>
 
         <div class="calibration-panel active" data-calibration-panel="charuco">
@@ -137,7 +135,7 @@
           <div class="summary-strip">
             <div><span>INTRINSICS</span><strong id="calibrationIntrinsicsCount">-</strong></div>
             <div><span>EXTRINSICS</span><strong id="calibrationExtrinsicsCount">-</strong></div>
-            <div><span>APRILTAGS MAPPED</span><strong id="calibrationTagCount">-</strong></div>
+            <div><span>REFERENCE FRAME</span><strong id="calibrationReferenceFrame">CAM-1</strong></div>
             <div><span>PROFILE STATUS</span><strong id="calibrationProfileStatus">NOT SOLVED</strong></div>
           </div>
           <div class="calibration-solve-grid">
@@ -145,9 +143,7 @@
               <div class="panel-heading"><div><span>INPUT DATA</span><h2>Calibration session</h2></div><b id="calibrationSolveState">IDLE</b></div>
               <div class="calibration-form">
                 <label>TRANSFERRED SESSION<select id="calibrationSessionSelect"></select></label>
-                <label>APRILTAG FAMILY<select id="aprilTagFamily"><option>36H11</option><option>36H10</option><option>25H9</option><option>16H5</option></select></label>
-                <label>APRILTAG BLACK SQUARE SIZE (M)<input id="aprilTagSizeM" type="number" min="0.001" max="2" step="0.001" value="0.17"></label>
-                <label>FINAL WORLD ORIGIN<input id="calibrationWorldOrigin" value="AUTO / TAG 0 PREFERRED" readonly></label>
+                <label>COORDINATE FRAME<input id="calibrationWorldOrigin" value="CAM-1 / REFERENCE CAMERA" readonly></label>
               </div>
               <div class="calibration-run-actions"><button class="primary-action" id="runCalibrationBtn">GENERATE CALIBRATION PROFILE</button></div>
               <div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div>
@@ -159,121 +155,6 @@
           </div>
         </div>
 
-        <div class="calibration-panel" data-calibration-panel="quick-recalibration">
-          <div class="summary-strip">
-            <div><span>BASE PROFILE</span><strong id="selectiveRecalibrationBase">NONE</strong></div>
-            <div><span>CAMERAS TO UPDATE</span><strong id="selectiveRecalibrationCount">0</strong></div>
-            <div><span>OTHER CAMERAS</span><strong>RETAINED</strong></div>
-            <div><span>OUTPUT</span><strong id="selectiveRecalibrationOutputState">NEW PROFILE</strong></div>
-          </div>
-          <div class="calibration-solve-grid">
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>IMMUTABLE DERIVATION</span><h2>Recalculate selected camera poses</h2></div><b id="selectiveRecalibrationState">IDLE</b></div>
-              <div class="calibration-form">
-                <label>BASE CALIBRATION PROFILE<select id="selectiveRecalibrationSession"></select></label>
-              </div>
-              <span class="field-name">CAMERAS TO RECALCULATE</span>
-              <div id="selectiveRecalibrationCameras" class="dynamic4d-camera-options"></div>
-              <div class="calibration-run-actions"><button class="primary-action" id="runSelectiveRecalibrationBtn">CAPTURE ALL + CREATE DERIVED PROFILE</button></div>
-              <p class="empty-state">Every phone takes a fresh image. Only checked cameras receive new extrinsics; all other poses and every intrinsic are copied from the base profile.</p>
-            </section>
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>ROBUST POSE QUALITY</span><h2>Recalibration result</h2></div><b id="selectiveRecalibrationResultState">NOT RUN</b></div>
-              <div class="calibration-quality-list" id="selectiveRecalibrationResults"><p class="empty-state">Select moved cameras and keep at least half of the unchanged cameras viewing the fixed AprilTags.</p></div>
-            </section>
-          </div>
-          <div class="calibration-solve-grid">
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>FRESH WELL-EXPOSED CAPTURE</span><h2>Rebuild fixed AprilTag map</h2></div><b id="rebuildTagMapState">IDLE</b></div>
-              <div class="calibration-form">
-                <label>BASE CALIBRATION PROFILE<select id="rebuildTagMapSessionSelect"></select></label>
-                <label>BLACK SQUARE SIZE (M)<input id="rebuildTagMapSizeM" type="number" min="0.01" max="1" step="0.001" value="0.165"></label>
-                <label>SIZE OVERRIDES (ID:M)<input id="rebuildTagSizeOverrides" value="13:0.150,14:0.150,15:0.150,16:0.150"></label>
-                <label>CAMERA POSES<input value="RETAINED / CHARUCO" readonly></label>
-              </div>
-              <div class="calibration-run-actions"><button class="primary-action" id="rebuildTagMapBtn">CAPTURE ALL + CREATE NEW TAG MAP</button></div>
-              <p class="empty-state">Adjust exposure in the live previews first. This captures every phone, rebuilds only the tag map, and creates a new calibration profile without changing intrinsics or camera extrinsics.</p>
-            </section>
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>MAP QUALITY</span><h2>New tag-map result</h2></div><b id="rebuildTagMapResultState">NOT RUN</b></div>
-              <div class="calibration-quality-list" id="rebuildTagMapResult"><p class="empty-state">The new profile is accepted only when it contains a robust multiview reference tag.</p></div>
-            </section>
-          </div>
-        </div>
-
-        <div class="calibration-panel" data-calibration-panel="validate">
-          <div class="summary-strip">
-            <div><span>PROFILE</span><strong id="validationProfile">NONE</strong></div>
-            <div><span>CAMERAS PASSED</span><strong id="validationPassCount">-</strong></div>
-            <div><span>RMS THRESHOLD</span><strong id="validationThresholdSummary">1.5 PX</strong></div>
-            <div><span>RESULT</span><strong id="validationResultState">NOT RUN</strong></div>
-          </div>
-          <div class="calibration-solve-grid">
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>FRESH ARRAY CAPTURE</span><h2>Independent calibration check</h2></div><b id="calibrationValidationState">IDLE</b></div>
-              <div class="calibration-form">
-                <label>CALIBRATION PROFILE<select id="validationSessionSelect"></select></label>
-                <label>PASS RMS (PX)<input id="validationPassRmsPx" type="number" min="0.1" max="20" step="0.1" value="1.5"></label>
-                <label>CALIBRATION CHANGES<input value="NONE / READ-ONLY" readonly></label>
-              </div>
-              <div class="calibration-run-actions"><button class="primary-action" id="validateCalibrationBtn">CAPTURE + VALIDATE CALIBRATION</button></div>
-              <p class="empty-state">Takes one new image with every calibrated phone, then compares detected AprilTag corners with projections from the saved calibration.</p>
-            </section>
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>REPROJECTION QUALITY</span><h2>Latest validation</h2></div><b id="validationOverallState">NOT RUN</b></div>
-              <div class="calibration-quality-list" id="validationCameraQuality"><p class="empty-state">Run validation with the fixed AprilTags visible to every phone.</p></div>
-            </section>
-          </div>
-        </div>
-
-        <div class="calibration-panel" data-calibration-panel="legacy-recalibrate" hidden>
-          <div class="summary-strip">
-            <div><span>BASE PROFILE</span><strong id="recalibrationProfile">NONE</strong></div>
-            <div><span>CAMERA</span><strong id="recalibrationCameraState">-</strong></div>
-            <div><span>TAGS USED</span><strong id="recalibrationTagCount">-</strong></div>
-            <div><span>RESULT</span><strong id="recalibrationResultState">IDLE</strong></div>
-          </div>
-          <div class="calibration-solve-grid">
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>ARRAY-ASSISTED UPDATE</span><h2>Robust pose from fixed AprilTags</h2></div><b id="quickRecalibrationState">IDLE</b></div>
-              <div class="calibration-form">
-                <label>CALIBRATION PROFILE<select id="recalibrationSessionSelect"></select></label>
-                <label>CAMERA TO UPDATE<select id="recalibrationCameraSelect"></select></label>
-              </div>
-              <div class="calibration-run-actions"><button class="primary-action" id="runRecalibrationBtn">CAPTURE ARRAY + RECALIBRATE</button></div>
-            </section>
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>POSE CANDIDATE</span><h2>Review and activate</h2></div><b id="recalibrationActiveState">NOT ACTIVE</b></div>
-              <div class="calibration-form recalibration-review-form">
-                <label>RECORDED RESULT<select id="recalibrationResultSelect"></select></label>
-              </div>
-              <div class="calibration-output-list" id="recalibrationOutput"><p class="empty-state">The array capture will validate mapped tags and recover the selected camera pose.</p></div>
-              <div class="calibration-run-actions"><button id="promoteRecalibrationBtn" disabled>USE POSE FOR SPLATS</button></div>
-            </section>
-          </div>
-          <div class="full-array-recalibration">
-            <div class="calibration-solve-grid">
-              <section class="tool-panel">
-                <div class="panel-heading"><div><span>ALL CAMERAS MOVED</span><h2>Full array pose recovery</h2></div><b id="fullArrayRecalibrationState">IDLE</b></div>
-                <div class="calibration-form">
-                  <label>COORDINATE FRAME<input value="APRILTAG 0 / FIXED TAG MAP" readonly></label>
-                  <label>CAMERAS REQUIRED<input id="fullArrayCameraCount" value="-" readonly></label>
-                </div>
-                <div class="calibration-run-actions"><button class="primary-action" id="runFullArrayRecalibrationBtn">CAPTURE + RECALIBRATE ALL CAMERAS</button></div>
-              </section>
-              <section class="tool-panel">
-                <div class="panel-heading"><div><span>DERIVED PROFILE</span><h2>Review and create separately</h2></div><b id="fullArrayActiveState">NOT CREATED</b></div>
-                <div class="calibration-form recalibration-review-form">
-                  <label>RECORDED ARRAY RESULT<select id="fullArrayResultSelect"></select></label>
-                </div>
-                <div class="calibration-quality-list" id="fullArrayRecalibrationOutput"><p class="empty-state">Capture one synchronized image from every camera with the fixed AprilTags visible.</p></div>
-                <div class="calibration-run-actions"><button id="promoteFullArrayRecalibrationBtn" disabled>CREATE NEW POSE PROFILE</button></div>
-              </section>
-            </div>
-          </div>
-        </div>
-
-      </section>
 
       <section id="synchronization" class="view">
         <div class="view-heading">

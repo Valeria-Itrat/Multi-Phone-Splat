@@ -292,9 +292,9 @@ function switchSettingsTab(id) {
 function switchCalibrationTab(id) {
   $$('#calibSync [data-calibration-tab]').forEach(button => button.classList.toggle('active', button.dataset.calibrationTab === id));
   $$('#calibSync [data-calibration-panel]').forEach(panel => panel.classList.toggle('active', panel.dataset.calibrationPanel === id));
-  const context = { charuco: 'Synchronized board acquisition', results: 'Intrinsics, rig poses, and fixed tag map', recalibrate: 'Single-camera pose recovery from fixed tags' };
+  const context = { charuco: 'Synchronized board acquisition', results: 'Filtered intrinsics and rig poses in the cam-1 frame' };
   $('#calibrationContext').textContent = context[id] || '';
-  if (id === 'results' || id === 'recalibrate') loadCalibrationPipeline();
+  if (id === 'results') loadCalibrationPipeline();
 }
 
 function openParticipantPreview() {
@@ -477,19 +477,19 @@ function renderSplatCalibrationProfiles() {
   const enabled = $('#splatPoseSource').value === 'calibrated';
   $('#useCalibratedCameras').checked = enabled;
   const current = select.value;
-  const profiles = (calibrationData.sessions || []).filter(session => session.summary?.referenceTagMapped);
+  const profiles = (calibrationData.sessions || []).filter(session => session.summary?.status === 'ready' && session.summary?.coordinateFrame === 'camera:cam-1');
   select.innerHTML = profiles.length
     ? profiles.map(session => {
       const updates = Object.keys(session.summary.activePoseUpdates || {}).length;
       return `<option value="${esc(session.id)}">${esc(session.id)} / ${session.needsResolve ? 'NEEDS RE-SOLVE' : esc(String(session.summary.status).toUpperCase())}${updates ? ` / ${updates} UPDATED POSE${updates === 1 ? '' : 'S'}` : ''}</option>`;
     }).join('')
-    : '<option value="">NO TAG0 CALIBRATION PROFILE</option>';
+    : '<option value="">NO SOLVED CALIBRATION PROFILE</option>';
   if (profiles.some(session => session.id === current)) select.value = current;
   const selected = profiles.find(session => session.id === select.value);
   select.disabled = !enabled || !profiles.length;
   const updateCount = Object.keys(selected?.summary?.activePoseUpdates || {}).length;
   $('#splatCalibrationStatus').textContent = enabled && selected
-    ? `TAG0 CALIBRATED / ${selected.needsResolve ? 'NEEDS RE-SOLVE' : String(selected.summary.status).toUpperCase()}${updateCount ? ` / ${updateCount} POSE UPDATED` : ''}`
+    ? `CAM-1 CALIBRATED / ${selected.needsResolve ? 'NEEDS RE-SOLVE' : String(selected.summary.status).toUpperCase()}${updateCount ? ` / ${updateCount} POSE UPDATED` : ''}`
     : 'DA3 ESTIMATED';
 }
 
@@ -541,70 +541,16 @@ async function loadSplatInputs(session = $('#splatInputSession')?.value || null)
 function renderCalibrationPipeline() {
   const sessions = calibrationData.sessions || [];
   const jobState = calibrationData.job || { state: 'idle' };
-  for (const id of ['calibrationSessionSelect', 'recalibrationSessionSelect', 'validationSessionSelect', 'selectiveRecalibrationSession', 'rebuildTagMapSessionSelect']) {
-    const select = $(`#${id}`);
-    const current = select.value;
-    const available = ['recalibrationSessionSelect', 'validationSessionSelect', 'selectiveRecalibrationSession', 'rebuildTagMapSessionSelect'].includes(id) ? sessions.filter(session => session.summary) : sessions;
-    select.innerHTML = available.length ? available.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${session.transferredPoses} POSES${session.needsResolve ? ' / NEEDS RE-SOLVE' : ''}</option>`).join('') : '<option value="">NO TRANSFERRED SESSION</option>';
-    if (available.some(session => session.id === current)) select.value = current;
-  }
+  const select = $('#calibrationSessionSelect');
+  const current = select.value;
+  select.innerHTML = sessions.length ? sessions.map(session => `<option value="${esc(session.id)}">${esc(session.id)} / ${session.transferredPoses} POSES${session.needsResolve ? ' / NEEDS RE-SOLVE' : ''}</option>`).join('') : '<option value="">NO TRANSFERRED SESSION</option>';
+  if (sessions.some(session => session.id === current)) select.value = current;
   renderSplatCalibrationProfiles();
   renderCalibrationResult();
-  renderRecalibrationControls();
-  renderFullArrayRecalibrationControls();
-  renderCalibrationValidation();
-  renderSelectiveRecalibration();
-  renderTagMapRebuild();
   const running = jobState.state === 'running';
   $('#runCalibrationBtn').disabled = running || job?.state === 'running' || !sessions.length || selectedCalibrationSession()?.status !== 'captured';
-  $('#runRecalibrationBtn').disabled = running || !selectedCalibrationSession('recalibrationSessionSelect');
-  $('#runFullArrayRecalibrationBtn').disabled = running || !selectedCalibrationSession('recalibrationSessionSelect');
-  $('#validateCalibrationBtn').disabled = running || !selectedCalibrationSession('validationSessionSelect');
-  $('#runSelectiveRecalibrationBtn').disabled = running || !selectedCalibrationSession('selectiveRecalibrationSession') || !$$('#selectiveRecalibrationCameras input:checked').length;
   $('#calibrationSolveState').textContent = jobState.mode === 'solve' ? String(jobState.state).toUpperCase() : 'IDLE';
   $('#calibrationSolveState').className = jobState.mode === 'solve' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'solve' ? 'sync-warn' : jobState.mode === 'solve' && jobState.state === 'complete' ? 'sync-good' : '';
-  $('#quickRecalibrationState').textContent = jobState.mode === 'recalibrate' ? String(jobState.state).toUpperCase() : 'IDLE';
-  $('#quickRecalibrationState').className = jobState.mode === 'recalibrate' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'recalibrate' ? 'sync-warn' : jobState.mode === 'recalibrate' && jobState.state === 'complete' ? 'sync-good' : '';
-  $('#fullArrayRecalibrationState').textContent = jobState.mode === 'recalibrate-array' ? String(jobState.state).toUpperCase() : 'IDLE';
-  $('#fullArrayRecalibrationState').className = jobState.mode === 'recalibrate-array' && jobState.state === 'failed' ? 'sync-bad' : running && jobState.mode === 'recalibrate-array' ? 'sync-warn' : jobState.mode === 'recalibrate-array' && jobState.state === 'complete' ? 'sync-good' : '';
-}
-
-function renderSelectiveRecalibration() {
-  const session = selectedCalibrationSession('selectiveRecalibrationSession');
-  const container = $('#selectiveRecalibrationCameras');
-  const previous = new Map($$('#selectiveRecalibrationCameras input').map(input => [input.value, input.checked]));
-  container.innerHTML = session?.cameras?.length ? session.cameras.map(camera => `
-    <label><input type="checkbox" value="${esc(camera.id)}" ${previous.get(camera.id) ? 'checked' : ''}><span>${esc(camera.id.toUpperCase())}</span></label>
-  `).join('') : '<p class="empty-state">NO CALIBRATED CAMERAS</p>';
-  const updateSelection = () => {
-    const count = $$('#selectiveRecalibrationCameras input:checked').length;
-    $('#selectiveRecalibrationCount').textContent = String(count);
-    $('#runSelectiveRecalibrationBtn').disabled = calibrationData.job?.state === 'running' || !session || count === 0;
-  };
-  $$('#selectiveRecalibrationCameras input').forEach(input => { input.onchange = updateSelection; });
-  updateSelection();
-  const active = calibrationData.job?.mode === 'recalibrate-selected' && calibrationData.job?.sessionId === session?.id;
-  const result = active ? calibrationData.job.result : null;
-  const state = active ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
-  $('#selectiveRecalibrationBase').textContent = session?.id || 'NONE';
-  $('#selectiveRecalibrationState').textContent = state;
-  $('#selectiveRecalibrationState').className = state === 'FAILED' ? 'sync-bad' : state === 'RUNNING' ? 'sync-warn' : state === 'COMPLETE' ? 'sync-good' : '';
-  $('#selectiveRecalibrationResultState').textContent = result ? String(result.status).toUpperCase() : 'NOT RUN';
-  $('#selectiveRecalibrationResultState').className = result?.status === 'ready' ? 'sync-good' : result ? 'sync-bad' : '';
-  $('#selectiveRecalibrationOutputState').textContent = result?.derivedSessionId || (result ? 'BASE UNCHANGED' : 'NEW PROFILE');
-  const rows = result ? Object.entries(result.cameras || {}) : [];
-  $('#selectiveRecalibrationResults').innerHTML = rows.length ? `
-    <div class="full-array-quality-header" aria-hidden="true"><span>CAMERA</span><span>SOURCE</span><span>TAGS</span><span>RMS</span><span>DELTA</span><span>STATUS</span></div>
-    ${rows.map(([cameraId, camera]) => `
-      <div class="full-array-quality-row">
-        <strong>${esc(cameraId.toUpperCase())}</strong>
-        <span>${camera.status === 'retained' ? 'BASE PROFILE' : 'NEW CAPTURE'}</span>
-        <span>${camera.usedTagIds?.length ?? '-'}</span>
-        <code>${Number.isFinite(camera.rmsReprojectionErrorPx) ? `${camera.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
-        <span>${Number.isFinite(camera.positionDeltaM) ? `${(camera.positionDeltaM * 100).toFixed(1)} CM / ${camera.rotationDeltaDeg.toFixed(1)} DEG` : '-'}</span>
-        <b class="${['ready', 'retained'].includes(camera.status) ? 'sync-good' : 'sync-bad'}">${esc(String(camera.failure || camera.status).toUpperCase())}</b>
-      </div>`).join('')}
-  ` : `<p class="empty-state">${esc(active && calibrationData.job.failure || 'Select moved cameras and keep at least half of the unchanged cameras viewing the fixed AprilTags.')}</p>`;
 }
 
 function deselectAllPhones() {
@@ -617,65 +563,15 @@ function deselectAllPhones() {
   toast('ALL PHONES DESELECTED / SELECT ONE CAMERA TO RELAUNCH');
 }
 
-function renderTagMapRebuild() {
-  const session = selectedCalibrationSession('rebuildTagMapSessionSelect');
-  const active = calibrationData.job?.mode === 'rebuild-tag-map' && calibrationData.job?.sessionId === session?.id;
-  const result = active ? calibrationData.job.result : null;
-  const state = active ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
-  $('#rebuildTagMapState').textContent = state;
-  $('#rebuildTagMapState').className = state === 'FAILED' ? 'sync-bad' : state === 'RUNNING' ? 'sync-warn' : state === 'COMPLETE' ? 'sync-good' : '';
-  $('#rebuildTagMapResultState').textContent = result ? String(result.status).toUpperCase() : 'NOT RUN';
-  $('#rebuildTagMapResultState').className = result?.status === 'ready' ? 'sync-good' : result ? 'sync-warn' : '';
-  $('#rebuildTagMapBtn').disabled = calibrationData.job?.state === 'running' || !session;
-  $('#rebuildTagMapResult').innerHTML = result ? `<div class="recalibration-result">
-    <strong>${esc(result.derivedSessionId || 'CANDIDATE REJECTED')}</strong>
-    <b class="${result.status === 'ready' ? 'sync-good' : 'sync-warn'}">${esc(String(result.status).toUpperCase())}</b>
-    <span>${result.aprilTagsReady ?? 0} OF ${result.aprilTagsMapped ?? 0} TAGS READY</span>
-    <span>WORLD ${esc(String(result.coordinateFrame || '-').toUpperCase())}</span>
-  </div>` : `<p class="empty-state">${esc(active && calibrationData.job.failure || 'The new profile is accepted only when it contains a robust multiview reference tag.')}</p>`;
-}
-
-function renderCalibrationValidation() {
-  const session = selectedCalibrationSession('validationSessionSelect');
-  const result = calibrationData.job?.mode === 'validate' && calibrationData.job?.sessionId === session?.id
-    ? calibrationData.job.result : session?.validations?.[0];
-  const state = calibrationData.job?.mode === 'validate' ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
-  $('#validationProfile').textContent = session?.id || 'NONE';
-  $('#calibrationValidationState').textContent = state;
-  $('#calibrationValidationState').className = state === 'FAILED' ? 'sync-bad' : state === 'RUNNING' ? 'sync-warn' : state === 'COMPLETE' ? 'sync-good' : '';
-  $('#validationPassCount').textContent = result ? `${result.passCameraCount} / ${result.cameraCount}` : '-';
-  const threshold = Number(result?.passThresholdRmsPx ?? $('#validationPassRmsPx').value ?? 1.5);
-  $('#validationThresholdSummary').textContent = `${threshold.toFixed(1)} PX`;
-  $('#validationResultState').textContent = result ? String(result.status).toUpperCase() : 'NOT RUN';
-  $('#validationOverallState').textContent = result ? String(result.status).toUpperCase() : 'NOT RUN';
-  $('#validationOverallState').className = result?.status === 'pass' ? 'sync-good' : result ? 'sync-bad' : '';
-  const rows = Object.entries(result?.cameras || {});
-  $('#validationCameraQuality').innerHTML = rows.length ? `
-    <div class="full-array-quality-header" aria-hidden="true"><span>CAMERA</span><span>READY / DETECTED</span><span>RMS</span><span>IMAGE</span><span>STATUS</span></div>
-    ${rows.map(([cameraId, camera]) => `
-      <div class="full-array-quality-row">
-        <strong>${esc(cameraId.toUpperCase())}</strong>
-        <span title="READY: ${esc((camera.readyMappedTagIds || []).join(', ') || 'NONE')} / DETECTED: ${esc((camera.detectedTagIds || []).join(', ') || 'NONE')}">${camera.mappedTagsSeen ?? 0} / ${camera.detectedTagsSeen ?? camera.mappedTagsSeen ?? 0}</span>
-        <code>${Number.isFinite(camera.rmsReprojectionErrorPx) ? `${camera.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
-        <span title="${esc(camera.imagePath || '')}">${camera.imagePath ? 'CAPTURED' : '-'}</span>
-        <b class="${camera.status === 'pass' ? 'sync-good' : 'sync-bad'}">${esc(String(camera.status).toUpperCase())}</b>
-      </div>`).join('')}
-  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'validate' && calibrationData.job?.failure || 'Run validation with the fixed AprilTags visible to every phone.')}</p>`;
-}
-
 function renderCalibrationResult() {
   const session = selectedCalibrationSession();
   const summary = calibrationData.job?.mode === 'solve' && calibrationData.job?.sessionId === session?.id && calibrationData.job?.result
     ? calibrationData.job.result : session?.summary;
   $('#calibrationIntrinsicsCount').textContent = summary ? `${summary.intrinsicsSolved} / ${session.cameras.length}` : '-';
   $('#calibrationExtrinsicsCount').textContent = summary ? `${summary.extrinsicsSolved} / ${session.cameras.length}` : '-';
-  $('#calibrationTagCount').textContent = summary
-    ? Number.isFinite(summary.aprilTagsReady)
-      ? `${summary.aprilTagsReady} / ${summary.aprilTagsMapped} READY`
-      : `${summary.aprilTagsMapped} MAPPED`
-    : '-';
+  $('#calibrationReferenceFrame').textContent = summary?.referenceCameraId?.toUpperCase() || 'CAM-1';
   $('#calibrationProfileStatus').textContent = session?.needsResolve ? 'NEEDS RE-SOLVE' : summary ? String(summary.status).toUpperCase() : 'NOT SOLVED';
-  $('#calibrationWorldOrigin').value = summary?.coordinateFrame ? String(summary.coordinateFrame).toUpperCase() : 'AUTO / TAG 0 PREFERRED';
+  $('#calibrationWorldOrigin').value = summary?.coordinateFrame ? String(summary.coordinateFrame).toUpperCase() : 'CAMERA:CAM-1';
   $('#runCalibrationBtn').textContent = session?.needsResolve ? `RE-SOLVE WITH ${session.transferredPoses} POSES` : 'GENERATE CALIBRATION PROFILE';
   const quality = summary?.cameraQuality || {};
   const rows = Object.entries(quality);
@@ -702,78 +598,8 @@ function renderCalibrationResult() {
   const solveFailure = calibrationData.job?.mode === 'solve' && calibrationData.job?.sessionId === session?.id && calibrationData.job?.state === 'failed'
     ? calibrationData.job.failure : null;
   $('#calibrationOutputs').innerHTML = solveFailure
-    ? `<div class="recalibration-result"><b class="sync-bad">CALIBRATION FAILED</b><span>${esc(calibrationData.job.phase || 'Solver failed')}</span><code>${esc(solveFailure)}</code></div>`
+    ? `<div class="calibration-failure"><b class="sync-bad">CALIBRATION FAILED</b><span>${esc(calibrationData.job.phase || 'Solver failed')}</span><code>${esc(solveFailure)}</code></div>`
     : Object.keys(outputs).length ? Object.entries(outputs).map(([name, file]) => `<div class="calibration-output-row"><strong>${esc(name.toUpperCase())}</strong><code title="${esc(file)}">${esc(file)}</code></div>`).join('') : '<p class="empty-state">Select a transferred session.</p>';
-}
-
-function renderRecalibrationControls() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  const cameraSelect = $('#recalibrationCameraSelect');
-  const current = cameraSelect.value;
-  cameraSelect.innerHTML = session?.cameras?.length ? session.cameras.map(camera => `<option value="${esc(camera.id)}">${esc((camera.name || camera.id).toUpperCase())} / ${esc(camera.serial || camera.ip)}</option>`).join('') : '<option value="">NO CALIBRATED CAMERA</option>';
-  if (session?.cameras?.some(camera => camera.id === current)) cameraSelect.value = current;
-  $('#recalibrationProfile').textContent = session?.id || 'NONE';
-  $('#recalibrationCameraState').textContent = cameraSelect.value ? cameraSelect.value.toUpperCase() : '-';
-  const resultSelect = $('#recalibrationResultSelect');
-  const currentResult = resultSelect.value;
-  const candidates = (session?.recalibrations || []).filter(result => result.cameraId === cameraSelect.value);
-  resultSelect.innerHTML = candidates.length ? candidates.map(result => `
-    <option value="${esc(result.fileName)}">${esc(new Date(result.createdAt).toLocaleString())} / ${esc(String(result.status).toUpperCase())}${result.active ? ' / ACTIVE' : ''}</option>
-  `).join('') : '<option value="">NO RECALIBRATION RESULTS</option>';
-  if (candidates.some(result => result.fileName === currentResult)) resultSelect.value = currentResult;
-  const result = candidates.find(item => item.fileName === resultSelect.value) || null;
-  $('#recalibrationTagCount').textContent = result?.usedTagIds?.length ?? '-';
-  $('#recalibrationResultState').textContent = calibrationData.job?.mode === 'recalibrate' ? String(calibrationData.job.state).toUpperCase() : 'IDLE';
-  const positionCm = Number.isFinite(result?.positionDeltaM) ? result.positionDeltaM * 100 : null;
-  const rotationDeg = Number.isFinite(result?.rotationDeltaDeg) ? result.rotationDeltaDeg : null;
-  const rejected = result?.rejectedTags || [];
-  const active = Boolean(result?.derivedSessionId);
-  $('#recalibrationActiveState').textContent = active ? 'ACTIVE FOR SPLATS' : result ? 'CANDIDATE' : 'NOT ACTIVE';
-  $('#recalibrationActiveState').className = active ? 'sync-good' : result ? 'sync-warn' : '';
-  $('#promoteRecalibrationBtn').disabled = !result || result.status !== 'ready' || active || calibrationData.job?.state === 'running';
-  $('#promoteRecalibrationBtn').textContent = active ? 'POSE ACTIVE FOR SPLATS' : 'USE POSE FOR SPLATS';
-  $('#recalibrationOutput').innerHTML = result ? `
-    <div class="recalibration-result">
-      <strong>${esc(result.cameraId.toUpperCase())}</strong><b class="${result.status === 'ready' ? 'sync-good' : 'sync-warn'}">${esc(result.status.toUpperCase())}</b>
-      <span>DELTA ${positionCm == null ? '-' : `${positionCm.toFixed(2)} CM`} / ${rotationDeg == null ? '-' : `${rotationDeg.toFixed(2)} DEG`}</span>
-      <span>RMS ${Number.isFinite(result.rmsReprojectionErrorPx) ? `${result.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'} / ${result.inlierCornerCount ?? '-'} OF ${result.totalCornerCount ?? '-'} CORNERS</span>
-      <span>TAGS USED ${esc(result.usedTagIds.join(', ') || '-')} / REJECTED ${esc(rejected.map(item => item.tagId).join(', ') || '-')}</span>
-      <span>ARRAY ${result.readyStationaryCameraCount ?? 0} / ${result.stationaryCameraCount ?? 0} STATIONARY CAMERAS READY</span>
-      <span>PROFILE STATE ${active ? 'THIS POSE IS USED BY SPLAT GEN' : 'BASE EXTRINSIC IS STILL ACTIVE'}</span>
-      <code>${esc(result.outputPath)}</code>
-    </div>
-  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate' && calibrationData.job?.failure || 'The array capture will validate mapped tags and recover the selected camera pose.')}</p>`;
-}
-
-function renderFullArrayRecalibrationControls() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  const candidates = session?.fullArrayRecalibrations || [];
-  const select = $('#fullArrayResultSelect');
-  const current = select.value;
-  select.innerHTML = candidates.length ? candidates.map(result => `
-    <option value="${esc(result.id)}">${esc(new Date(result.createdAt).toLocaleString())} / ${result.readyCameraCount} OF ${result.cameraCount} READY${result.active ? ' / ACTIVE' : ''}</option>
-  `).join('') : '<option value="">NO FULL-ARRAY RESULTS</option>';
-  if (candidates.some(result => result.id === current)) select.value = current;
-  const result = candidates.find(item => item.id === select.value) || null;
-  const active = Boolean(result?.active);
-  $('#fullArrayCameraCount').value = session?.cameras?.length ? `${session.cameras.length} / ALL REQUIRED` : '-';
-  $('#fullArrayActiveState').textContent = active ? `CREATED / ${result.derivedSessionId}` : result ? `${result.readyCameraCount} / ${result.cameraCount} READY` : 'NOT CREATED';
-  $('#fullArrayActiveState').className = active ? 'sync-good' : result?.status === 'ready' ? 'sync-good' : result ? 'sync-warn' : '';
-  $('#promoteFullArrayRecalibrationBtn').disabled = !result || result.status !== 'ready' || active || calibrationData.job?.state === 'running';
-  $('#promoteFullArrayRecalibrationBtn').textContent = active ? 'DERIVED PROFILE CREATED' : 'CREATE NEW POSE PROFILE';
-  const rows = Object.entries(result?.cameras || {});
-  $('#fullArrayRecalibrationOutput').innerHTML = rows.length ? `
-    <div class="full-array-quality-header" aria-hidden="true"><span>CAMERA</span><span>DETECTED</span><span>USED</span><span>RMS</span><span>DELTA</span><span>STATUS</span></div>
-    ${rows.map(([cameraId, camera]) => `
-      <div class="full-array-quality-row">
-        <strong>${esc(cameraId.toUpperCase())}</strong>
-        <span title="${esc((camera.detectedTagIds || []).join(', ') || 'NONE')}">${camera.detectedTagIds?.length || 0}</span>
-        <span title="${esc((camera.usedTagIds || []).join(', ') || 'NONE')}">${camera.usedTagIds?.length || 0}</span>
-        <code>${Number.isFinite(camera.rmsReprojectionErrorPx) ? `${camera.rmsReprojectionErrorPx.toFixed(3)} PX` : '-'}</code>
-        <span>${Number.isFinite(camera.positionDeltaM) ? `${(camera.positionDeltaM * 100).toFixed(1)} CM` : '-'} / ${Number.isFinite(camera.rotationDeltaDeg) ? `${camera.rotationDeltaDeg.toFixed(1)} DEG` : '-'}</span>
-        <b class="${camera.status === 'ready' ? 'sync-good' : camera.status === 'failed' ? 'sync-bad' : 'sync-warn'}" title="${esc(camera.failure || '')}">${esc(String(camera.failure || camera.status).toUpperCase())}</b>
-      </div>`).join('')}
-  ` : `<p class="empty-state">${esc(calibrationData.job?.mode === 'recalibrate-array' && calibrationData.job?.failure || 'Capture one synchronized image from every camera with the fixed AprilTags visible.')}</p>`;
 }
 
 async function loadCalibrationPipeline() {
@@ -787,114 +613,9 @@ async function runCalibrationSolve() {
   const session = selectedCalibrationSession();
   if (!session) return toast('SELECT A TRANSFERRED CALIBRATION SESSION');
   try {
-    calibrationData.job = await api('/api/calibration/solve', { method: 'POST', body: JSON.stringify({
-      sessionId: session.id,
-      aprilTagFamily: $('#aprilTagFamily').value,
-      aprilTagSizeM: Number($('#aprilTagSizeM').value)
-    }) });
+    calibrationData.job = await api('/api/calibration/solve', { method: 'POST', body: JSON.stringify({ sessionId: session.id }) });
     renderCalibrationPipeline();
     toast('CALIBRATION SOLVER STARTED');
-  } catch (error) { toast(error.message); }
-}
-
-async function validateCalibration() {
-  const session = selectedCalibrationSession('validationSessionSelect');
-  if (!session) return toast('SELECT A CALIBRATION PROFILE');
-  $('#validateCalibrationBtn').disabled = true;
-  try {
-    calibrationData.job = await api('/api/calibration/validate', { method:'POST', body:JSON.stringify({
-      sessionId:session.id,
-      passRmsPx:Number($('#validationPassRmsPx').value)
-    }) });
-    await loadCalibrationPipeline();
-    const result = calibrationData.job.result;
-    toast(result ? `VALIDATION ${String(result.status).toUpperCase()}: ${result.passCameraCount} OF ${result.cameraCount} CAMERAS PASSED` : calibrationData.job.failure);
-  } catch (error) { toast(error.message); }
-}
-
-async function runSelectiveRecalibration() {
-  const session = selectedCalibrationSession('selectiveRecalibrationSession');
-  const cameraIds = $$('#selectiveRecalibrationCameras input:checked').map(input => input.value);
-  if (!session || !cameraIds.length) return toast('SELECT A BASE PROFILE AND AT LEAST ONE CAMERA');
-  if (!window.confirm(`Capture all ${session.cameras.length} cameras and recalculate only ${cameraIds.join(', ')}?\n\nA new calibration profile will be created. ${session.id} will not be modified.`)) return;
-  $('#runSelectiveRecalibrationBtn').disabled = true;
-  try {
-    calibrationData.job = await api('/api/calibration/recalibrate-selected', { method:'POST', body:JSON.stringify({ sessionId:session.id, cameraIds }) });
-    await loadCalibrationPipeline();
-    const result = calibrationData.job.result;
-    toast(result?.status === 'ready' ? `CREATED ${result.derivedSessionId}` : result ? 'RECALIBRATION REJECTED; BASE PROFILE UNCHANGED' : calibrationData.job.failure);
-  } catch (error) { toast(error.message); }
-}
-
-async function rebuildTagMap() {
-  const session = selectedCalibrationSession('rebuildTagMapSessionSelect');
-  if (!session) return toast('SELECT A BASE CALIBRATION PROFILE');
-  if (!window.confirm(`Rebuild the tag map from a fresh all-camera capture?\n\nCheck exposure in every preview first. Intrinsics, ChArUco extrinsics, and ${session.id} will remain unchanged.`)) return;
-  $('#rebuildTagMapBtn').disabled = true;
-  try {
-    calibrationData.job = await api('/api/calibration/rebuild-tag-map', { method:'POST', body:JSON.stringify({
-      sessionId:session.id,
-      aprilTagSizeM:Number($('#rebuildTagMapSizeM').value),
-      tagSizeOverrides:$('#rebuildTagSizeOverrides').value
-    }) });
-    await loadCalibrationPipeline();
-    const result = calibrationData.job.result;
-    toast(result?.status === 'ready' ? `CREATED ${result.derivedSessionId}` : result ? 'TAG MAP REJECTED; BASE PROFILE UNCHANGED' : calibrationData.job.failure);
-  } catch (error) { toast(error.message); }
-}
-
-async function runQuickRecalibration() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  const cameraId = $('#recalibrationCameraSelect').value;
-  if (!session || !cameraId) return toast('SELECT A CALIBRATION PROFILE AND CAMERA');
-  $('#runRecalibrationBtn').disabled = true;
-  try {
-    calibrationData.job = await api('/api/calibration/recalibrate', { method: 'POST', body: JSON.stringify({ sessionId: session.id, cameraId }) });
-    await loadCalibrationPipeline();
-    toast(calibrationData.job.state === 'complete' ? `${cameraId.toUpperCase()} RECALIBRATED` : calibrationData.job.failure);
-  } catch (error) { toast(error.message); }
-}
-
-async function promoteQuickRecalibration() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  const result = (session?.recalibrations || []).find(item => item.fileName === $('#recalibrationResultSelect').value);
-  if (!session || !result) return toast('SELECT A RECALIBRATION RESULT');
-  const positionCm = Number.isFinite(result.positionDeltaM) ? (result.positionDeltaM * 100).toFixed(2) : '-';
-  const rotationDeg = Number.isFinite(result.rotationDeltaDeg) ? result.rotationDeltaDeg.toFixed(2) : '-';
-  if (!window.confirm(`Use this ${result.cameraId.toUpperCase()} pose for future splats?\n\nRMS: ${Number(result.rmsReprojectionErrorPx).toFixed(3)} px\nDelta: ${positionCm} cm / ${rotationDeg} deg\n\nThe current extrinsics file will be backed up first.`)) return;
-  $('#promoteRecalibrationBtn').disabled = true;
-  try {
-    await api('/api/calibration/recalibrate/promote', {
-      method: 'POST',
-      body: JSON.stringify({ sessionId: session.id, resultFile: result.fileName })
-    });
-    await loadCalibrationPipeline();
-    toast(`${result.cameraId.toUpperCase()} POSE IS NOW ACTIVE FOR SPLATS`);
-  } catch (error) { toast(error.message); }
-}
-
-async function runFullArrayRecalibration() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  if (!session) return toast('SELECT A CALIBRATION PROFILE');
-  if (!window.confirm(`Recalculate all ${session.cameras.length} camera poses from the fixed AprilTag map?\n\nImages are captured independently; no time synchronization is required. The base intrinsics and profile remain unchanged.`)) return;
-  $('#runFullArrayRecalibrationBtn').disabled = true;
-  try {
-    calibrationData.job = await api('/api/calibration/recalibrate-array', { method: 'POST', body: JSON.stringify({ sessionId: session.id }) });
-    await loadCalibrationPipeline();
-    toast(calibrationData.job.state === 'complete' ? `${calibrationData.job.result.readyCameraCount} OF ${calibrationData.job.result.cameraCount} CAMERAS READY` : calibrationData.job.failure);
-  } catch (error) { toast(error.message); }
-}
-
-async function promoteFullArrayRecalibration() {
-  const session = selectedCalibrationSession('recalibrationSessionSelect');
-  const result = (session?.fullArrayRecalibrations || []).find(item => item.id === $('#fullArrayResultSelect').value);
-  if (!session || !result) return toast('SELECT A FULL-ARRAY RESULT');
-  if (!window.confirm(`Create a new calibration profile with these ${result.cameraCount} poses?\n\nIntrinsics and the AprilTag map will be copied from ${session.id}. The base profile will not be modified.`)) return;
-  $('#promoteFullArrayRecalibrationBtn').disabled = true;
-  try {
-    await api('/api/calibration/recalibrate-array/promote', { method: 'POST', body: JSON.stringify({ sessionId: session.id, resultId: result.id }) });
-    await loadCalibrationPipeline();
-    toast('NEW CALIBRATION PROFILE CREATED; BASE PROFILE UNCHANGED');
   } catch (error) { toast(error.message); }
 }
 
@@ -1648,7 +1369,7 @@ async function loadDynamic4dState(preferredRunId = $('#dynamic4dRunSelect')?.val
     const profiles = dynamic4dData.calibrationProfiles || [];
     calibrationSelect.innerHTML = profiles.length
       ? profiles.map(profile => `<option value="${esc(profile.id)}">${esc(profile.id)} / ${esc(String(profile.summary?.status || '').toUpperCase())}</option>`).join('')
-      : '<option value="">NO TAG0 CALIBRATION</option>';
+      : '<option value="">NO CAM-1 CALIBRATION</option>';
     if (profiles.some(profile => profile.id === previousCalibration)) calibrationSelect.value = previousCalibration;
 
     const runSelect = $('#dynamic4dRunSelect');
@@ -2178,22 +1899,7 @@ async function boot() {
   $('#finishCharucoSessionBtn').onclick = finishCharucoSession;
   $('#cancelCharucoSessionBtn').onclick = cancelCharucoSession;
   $('#runCalibrationBtn').onclick = runCalibrationSolve;
-  $('#validateCalibrationBtn').onclick = validateCalibration;
-  $('#runSelectiveRecalibrationBtn').onclick = runSelectiveRecalibration;
-  $('#rebuildTagMapBtn').onclick = rebuildTagMap;
-  $('#runRecalibrationBtn').onclick = runQuickRecalibration;
-  $('#promoteRecalibrationBtn').onclick = promoteQuickRecalibration;
-  $('#runFullArrayRecalibrationBtn').onclick = runFullArrayRecalibration;
-  $('#promoteFullArrayRecalibrationBtn').onclick = promoteFullArrayRecalibration;
   $('#calibrationSessionSelect').onchange = renderCalibrationResult;
-  $('#validationSessionSelect').onchange = renderCalibrationValidation;
-  $('#selectiveRecalibrationSession').onchange = renderSelectiveRecalibration;
-  $('#rebuildTagMapSessionSelect').onchange = renderTagMapRebuild;
-  $('#validationPassRmsPx').oninput = renderCalibrationValidation;
-  $('#recalibrationSessionSelect').onchange = () => { renderRecalibrationControls(); renderFullArrayRecalibrationControls(); };
-  $('#recalibrationCameraSelect').onchange = renderRecalibrationControls;
-  $('#recalibrationResultSelect').onchange = renderRecalibrationControls;
-  $('#fullArrayResultSelect').onchange = renderFullArrayRecalibrationControls;
   $('#splatCalibrationSession').onchange = renderSplatCalibrationProfiles;
   $('#splatPoseSource').onchange = renderSplatCalibrationProfiles;
   $('#splatInputSession').onchange = event => loadSplatInputs(event.target.value);

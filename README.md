@@ -88,8 +88,7 @@ py -3.11 -m venv .venv-calibration
 ```
 
 This installs NumPy, OpenCV with ArUco/ChArUco support, and SciPy. It is required
-for ChArUco calibration, AprilTag pose refinement, and quick recalibration, but
-not for simply opening the dashboard.
+for ChArUco calibration, but not for simply opening the dashboard.
 
 ### Connect the phones
 
@@ -141,8 +140,8 @@ optional ADB wake/relaunch, alignment state, per-phone saved/dropped counts,
 measured frame intervals, and cross-phone timing statistics.
 
 **Devices** keeps the live camera previews fixed at the top and organizes the
-workspace below them into three tabs: **Calibration** (ChArUco Capture, Solve
-Calibration, and Quick Recalibration), **Synchronization**, and **Capture and
+workspace below them into three tabs: **Calibration** (ChArUco Capture and Solve
+Calibration), **Synchronization**, and **Capture and
 Transfer**. Capture configuration is applied automatically when a capture
 starts, so the operator rail follows the working order without a separate
 Apply Config step. **Frame Review** includes a session selector for inspecting
@@ -157,7 +156,7 @@ npm test
 ## Full-Scene Dynamic Reconstruction
 
 The workflow in `docs/dynamic4d-pipeline.md` exports the synchronized RGB scene
-and the tag0 calibration as a standard COLMAP text model. It also writes the
+and the cam-1-referenced calibration as a standard COLMAP text model. It also writes the
 grouped temporal metadata expected by the official HUST 4DGaussians loader.
 Training is delegated to the upstream HexPlane implementation and its CUDA
 rasterizer; this repository only owns capture preparation, calibration
@@ -182,15 +181,13 @@ During ChArUco acquisition, **New Auto Session** arms the selected phones and th
 
 If a solved session has cameras with insufficient views, select it under **Session to Extend** and press **Continue Selected Session**. The dashboard retains every transferred pose, resumes numbering at the next pose, and transfers only the new captures when the session is finished again. The profile is marked **Needs Re-solve** until the calibration solver is run over the accumulated dataset.
 
-After transfer, **Solve Calibration** selects a session and runs `scripts/charuco_calibrate.py`. ChArUco observations solve the OpenCV intrinsics and initial camera poses. The solver iteratively rejects high-error intrinsic views, estimates every board pose with PnP RANSAC, filters inconsistent pairwise transforms, and reports all accepted and rejected observations. The selected initial reference camera is only a temporary origin used to connect the ChArUco pose graph. With the intrinsics fixed, AprilTags seen by multiple cameras refine the rig poses using a robust Huber loss and a second outlier-filtered pass. The solver then changes the coordinate basis of every camera and tag so AprilTag `0` is the final world origin. A ready profile requires tag `0` to have robust multicamera support.
+After transfer, **Solve Calibration** runs the auditable scripts in `scripts/calibration/`. It audits board coverage, diagnoses K1 stability, filters observations independently by camera and pose, solves filtered `pinhole_k1` intrinsics, and estimates the connected ChArUco rig. Every output pose is expressed directly in the `cam-1` reference frame. AprilTags do not participate in the normal solve; `03_build_tag_map.py` remains available only as an optional manual utility.
 
 **Splat Review** loads each generated `gs_ply/0000.ply` directly as a Gaussian scene. The renderer uses the stored Gaussian position, scale, rotation, opacity, and color rather than the `scene.glb` point-cloud preview.
 
 For fast demos, the independent **DA3 Pseudo-4D** tab exposes a calibrated per-frame generator that writes only Gaussian PLY output and compact pose metadata. It does not create GLB, depth images, or videos. Its review mode keeps the free-view camera persistent, applies conservative canonical drift stabilization, prefetches upcoming PLYs, and cross-fades frame changes. It is intentionally separate from—and does not alter—the official **Splat Gen** HUST 4DGaussians/HexPlane workflow. See [docs/multi-phone-splat-workflow.md](docs/multi-phone-splat-workflow.md#pseudo-4d-da3-demo).
 
-**Quick Recalibration** selects the camera that moved and captures one synchronized JPEG from every calibrated camera. Tags mapped by only one camera are excluded. The stationary cameras validate the saved tag map while the target camera is solved jointly from all accepted tag corners using RANSAC and nonlinear PnP refinement. The result reports position and rotation deltas, reprojection RMS, inlier corners, accepted and rejected tags, and stationary-camera health before all previews are restored. Saved results remain candidates until an operator reviews a `READY` result and presses **Use Pose for Splats**. Promotion backs up the current profile and replaces only that camera's active extrinsic pose; subsequent calibrated Splat Gen runs use the promoted value automatically.
-
-**Splat Gen** explicitly separates capture data from camera geometry. Select an **Input Session**, choose **All Frames** or one **Single Frame**, and independently select the tag0-anchored calibration profile. **Capture + Transfer 1 Frame** records a new synchronized instant without launching reconstruction; select the newly created session and press **Compute Splats** when ready. With **Use Calibrated Intrinsics + Extrinsics** enabled, the runner matches each prepared JPEG to its stable `cam-N` ID, scales the intrinsic matrix when the capture resolution differs, undistorts the image, and supplies DA3 with metric `world-to-camera` matrices in the AprilTag `0` coordinate frame. Disable the option to retain DA3's original pose-estimation mode.
+**Splat Gen** explicitly separates capture data from camera geometry. Select an **Input Session**, choose **All Frames** or one **Single Frame**, and independently select the cam-1-referenced calibration profile. **Capture + Transfer 1 Frame** records a new synchronized instant without launching reconstruction; select the newly created session and press **Compute Splats** when ready. With **Use Calibrated Intrinsics + Extrinsics** enabled, the runner matches each prepared JPEG to its stable `cam-N` ID, scales the intrinsic matrix when the capture resolution differs, undistorts the image, and supplies DA3 with metric `world-to-camera` matrices in the `cam-1` coordinate frame. Disable the option to retain DA3's original pose-estimation mode.
 
 The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
 

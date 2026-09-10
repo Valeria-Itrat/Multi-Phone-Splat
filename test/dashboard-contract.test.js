@@ -54,7 +54,8 @@ test('dashboard exposes three primary areas and three device workflow tabs', () 
   assert.match(html, /02 SYNCHRONIZATION/);
   assert.match(html, /03 CAPTURE AND TRANSFER/);
   assert.doesNotMatch(html, /data-calibration-tab="timing"/);
-  for (const tab of ['charuco', 'results', 'quick-recalibration', 'validate']) assert.match(html, new RegExp(`data-calibration-tab="${tab}"`));
+  for (const tab of ['charuco', 'results']) assert.match(html, new RegExp(`data-calibration-tab="${tab}"`));
+  assert.doesNotMatch(html, /data-calibration-tab="(?:quick-recalibration|validate)"/);
   for (const tab of ['splatGen', 'pseudo4dGen', 'splatReview']) assert.match(html, new RegExp(`data-splat-tab="${tab}"`));
   assert.match(app, /organizeWorkflowLayout/);
   assert.match(app, /synchronizationPanelHost/);
@@ -131,29 +132,25 @@ test('preview routing stops Camera2 before atomically rebuilding the streamed se
   assert.match(server, /await restartPhonePreviewThroughUsb\(phone, route, cameraId\)/);
 });
 
-test('calibration view runs the staged solver and validates a fresh array capture', () => {
-  for (const id of ['calibrationSessionSelect', 'aprilTagFamily', 'aprilTagSizeM', 'calibrationWorldOrigin', 'runCalibrationBtn', 'calibrationCameraQuality', 'validationSessionSelect', 'validationPassRmsPx', 'validateCalibrationBtn', 'validationCameraQuality']) {
+test('calibration view runs the filtered K1 solver in the cam-1 frame', () => {
+  for (const id of ['calibrationSessionSelect', 'calibrationWorldOrigin', 'runCalibrationBtn', 'calibrationCameraQuality', 'calibrationReferenceFrame']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(html, /data-calibration-tab="validate"/);
   assert.match(app, /\/api\/calibration\/pipeline/);
   assert.match(app, /\/api\/calibration\/solve/);
-  assert.match(app, /\/api\/calibration\/validate/);
+  assert.doesNotMatch(app, /\/api\/calibration\/(?:validate|recalibrate|rebuild-tag-map)/);
+  assert.match(server, /00_audit_observation_geometry\.py/);
+  assert.match(server, /01_diagnose_k1_model\.py/);
+  assert.match(server, /01_filter_k1_observations\.py/);
+  assert.match(server, /02_export_k1_selection\.py/);
   assert.match(server, /01_calibrate_intrinsics\.py/);
   assert.match(server, /02_calibrate_extrinsics\.py/);
-  assert.match(server, /03_build_tag_map\.py/);
-  assert.match(server, /04_validate_calibration\.py/);
-  assert.match(server, /'--image-set'/);
-  assert.match(app, /aprilTagsReady/);
+  assert.match(server, /'--reference-camera', 'cam-1'/);
+  assert.doesNotMatch(server, /04_validate_calibration\.py|05_recalibrate_selected\.py/);
   assert.match(app, /INTRINSIC VIEWS/);
   assert.match(app, /EXTRINSIC POSES/);
   assert.match(app, /RE-SOLVE FOR METRICS/);
-  assert.match(html, /CAPTURE \+ VALIDATE CALIBRATION/);
-  assert.match(html, /NONE \/ READ-ONLY/);
-  assert.match(server, /pass-rms-px/);
-  assert.match(server, /validation-captures/);
-  assert.match(html, /id="aprilTagSizeM"[^>]*value="0\.17"/);
-  assert.match(html, /id="calibrationWorldOrigin"[^>]*value="AUTO \/ TAG 0 PREFERRED"/);
+  assert.match(html, /id="calibrationWorldOrigin"[^>]*value="CAM-1 \/ REFERENCE CAMERA"/);
 });
 
 test('operator actions follow preparation, acquisition, and reconstruction order', () => {
@@ -203,7 +200,7 @@ test('DA3 generation selects cameras and supports calibrated or estimated poses'
   assert.match(workflow, /CalibrationSummary/);
   assert.match(workflow, /--calibration-summary/);
   assert.match(workflow, /--camera-ids/);
-  assert.match(da3Runner, /cameraFromReferenceTag/);
+  assert.match(da3Runner, /cameraFromReferenceCamera/);
   assert.match(da3Runner, /cv2\.undistort/);
   assert.match(da3Runner, /extrinsics=extrinsics/);
   assert.match(da3Runner, /intrinsics=intrinsics/);
@@ -212,18 +209,10 @@ test('DA3 generation selects cameras and supports calibrated or estimated poses'
   assert.match(da3Runner, /--camera-ids/);
 });
 
-test('quick recalibration creates an immutable profile for selected cameras', () => {
-  for (const id of ['selectiveRecalibrationSession', 'selectiveRecalibrationCameras', 'runSelectiveRecalibrationBtn', 'selectiveRecalibrationResults']) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
-  assert.match(app, /\/api\/calibration\/recalibrate-selected/);
-  assert.match(server, /05_recalibrate_selected\.py/);
-  assert.match(app, /\/api\/calibration\/rebuild-tag-map/);
-  assert.match(server, /tag-map-rebuild/);
-  assert.match(server, /selectedCameraIds/);
-  assert.match(server, /derivedSessionId/);
-  assert.match(html, /CAPTURE ALL \+ CREATE DERIVED PROFILE/);
-  assert.match(html, /all other poses and every intrinsic are copied/i);
+test('AprilTag map remains a manual utility outside the dashboard solve', () => {
+  assert.doesNotMatch(html, /QUICK RECALIBRATION|VALIDATE CALIBRATION|REBUILD FIXED APRILTAG MAP/);
+  assert.doesNotMatch(server, /03_build_tag_map\.py/);
+  assert.match(fs.readFileSync(path.join(root, 'scripts', 'calibration', '03_build_tag_map.py'), 'utf8'), /fixed AprilTag map/i);
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {

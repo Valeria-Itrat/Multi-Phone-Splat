@@ -77,9 +77,6 @@ const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'pyth
 const CALIBRATION_SCRIPTS = {
   intrinsics:path.join(ROOT, 'scripts', 'calibration', '01_calibrate_intrinsics.py'),
   extrinsics:path.join(ROOT, 'scripts', 'calibration', '02_calibrate_extrinsics.py'),
-  tagMap:path.join(ROOT, 'scripts', 'calibration', '03_build_tag_map.py'),
-  validate:path.join(ROOT, 'scripts', 'calibration', '04_validate_calibration.py'),
-  recalibrateSelected:path.join(ROOT, 'scripts', 'calibration', '05_recalibrate_selected.py'),
   audit:path.join(ROOT, 'scripts', 'calibration', '00_audit_observation_geometry.py'),
   diagnoseK1:path.join(ROOT, 'scripts', 'calibration', '01_diagnose_k1_model.py'),
   filterK1:path.join(ROOT, 'scripts', 'calibration', '01_filter_k1_observations.py'),
@@ -625,8 +622,8 @@ function splatCalibrationSummary(sessionId) {
   const summaryPath = existingCalibrationSummaryPath(session.directory);
   if (!fs.existsSync(summaryPath)) throw new Error('Generate the selected calibration profile before computing splats');
   const summary = readJsonFile(summaryPath);
-  if (!summary.referenceTagMapped || !/^apriltag:\d+$/.test(String(summary.coordinateFrame))) {
-    throw new Error('The selected calibration profile is not anchored to a mapped AprilTag');
+  if (summary.status !== 'ready' || summary.coordinateFrame !== 'camera:cam-1') {
+    throw new Error('The selected calibration profile is not solved in the cam-1 reference frame');
   }
   for (const output of ['intrinsics', 'extrinsics']) {
     if (!summary.outputs?.[output] || !fs.existsSync(summary.outputs[output])) {
@@ -950,7 +947,7 @@ function dynamic4dState() {
     running: Boolean(dynamic4dProcess),
     job: job?.mode === 'dynamic4d' ? job : null,
     sessions: inputs.sessions,
-    calibrationProfiles: calibrationSessions().filter(session => session.summary?.referenceTagMapped && /^apriltag:\d+$/.test(String(session.summary?.coordinateFrame))),
+    calibrationProfiles: calibrationSessions().filter(session => session.summary?.status === 'ready' && session.summary?.coordinateFrame === 'camera:cam-1'),
     runs: dynamic4dRuns()
   };
 }
@@ -1612,238 +1609,6 @@ function readJsonFile(file) {
   return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 }
 
-function quickRecalibrationResults(sessionDirectory) {
-  const calibrationDirectory = path.join(sessionDirectory, 'analysis', 'calibration');
-  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration');
-  const extrinsicsPath = path.join(calibrationDirectory, 'extrinsics.json');
-  let activeByCamera = {};
-  try {
-    const extrinsics = readJsonFile(extrinsicsPath);
-    activeByCamera = Object.fromEntries(Object.entries(extrinsics.cameras || {}).flatMap(([cameraId, camera]) =>
-      camera.recalibration?.resultFile ? [[cameraId, camera.recalibration.resultFile]] : []
-    ));
-  } catch {}
-  if (!fs.existsSync(resultsDirectory)) return [];
-  return fs.readdirSync(resultsDirectory, { withFileTypes: true }).filter(entry =>
-    entry.isFile() && entry.name.toLowerCase().endsWith('.json')
-  ).flatMap(entry => {
-    const resultPath = path.join(resultsDirectory, entry.name);
-    try {
-      const result = readJsonFile(resultPath);
-      if (!result.cameraId || !Array.isArray(result.matrix4x4)) return [];
-      return [{
-        fileName: entry.name,
-        createdAt: result.createdAt,
-        cameraId: result.cameraId,
-        status: result.status,
-        usedTagIds: result.usedTagIds || [],
-        rejectedTags: result.rejectedTags || [],
-        inlierCornerCount: result.inlierCornerCount ?? null,
-        totalCornerCount: result.totalCornerCount ?? null,
-        rmsReprojectionErrorPx: result.rmsReprojectionErrorPx ?? null,
-        positionDeltaM: result.positionDeltaM ?? null,
-        rotationDeltaDeg: result.rotationDeltaDeg ?? null,
-        readyStationaryCameraCount: result.arrayValidation?.readyStationaryCameraCount ?? 0,
-        stationaryCameraCount: result.arrayValidation?.stationaryCameraCount ?? 0,
-        active: activeByCamera[result.cameraId] === entry.name,
-        outputPath: resultPath
-      }];
-    } catch { return []; }
-  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
-}
-
-function fullArrayRecalibrationResults(sessionDirectory) {
-  const calibrationDirectory = path.join(sessionDirectory, 'analysis', 'calibration');
-  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'full-array');
-  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
-  let activeResultId = null;
-  try { activeResultId = readJsonFile(summaryPath).activeFullArrayRecalibration?.resultId || null; } catch {}
-  if (!fs.existsSync(resultsDirectory)) return [];
-  return fs.readdirSync(resultsDirectory, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
-    const resultPath = path.join(resultsDirectory, entry.name, 'result.json');
-    if (!fs.existsSync(resultPath)) return [];
-    try {
-      const result = readJsonFile(resultPath);
-      return [{
-        id: result.id || entry.name,
-        createdAt: result.createdAt,
-        status: result.status,
-        cameraCount: result.cameraCount,
-        readyCameraCount: result.readyCameraCount,
-        cameras: Object.fromEntries(Object.entries(result.cameras || {}).map(([cameraId, camera]) => [cameraId, {
-          status: camera.status,
-          failure: camera.failure || null,
-          detectedTagIds: camera.detectedTagIds || [],
-          usedTagIds: camera.usedTagIds || [],
-          rejectedTags: camera.rejectedTags || [],
-          rmsReprojectionErrorPx: camera.rmsReprojectionErrorPx ?? null,
-          positionDeltaM: camera.positionDeltaM ?? null,
-          rotationDeltaDeg: camera.rotationDeltaDeg ?? null
-        }])),
-        active: activeResultId === (result.id || entry.name),
-        derivedSessionId: result.derivedSessionId || null,
-        outputPath: resultPath
-      }];
-    } catch { return []; }
-  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
-}
-
-function promoteQuickRecalibration(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) {
-    throw new Error('Wait for the active workflow before changing the calibration profile');
-  }
-  const session = calibrationSessionById(value.sessionId);
-  const calibrationDirectory = path.join(session.directory, 'analysis', 'calibration');
-  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration');
-  const resultFile = path.basename(String(value.resultFile || ''));
-  const resultPath = path.resolve(resultsDirectory, resultFile);
-  if (!resultFile || !isWithin(resultsDirectory, resultPath) || !fs.existsSync(resultPath)) {
-    throw new Error('Select a saved quick recalibration result');
-  }
-  const result = readJsonFile(resultPath);
-  if (result.sessionId !== session.id) throw new Error('The recalibration result belongs to a different profile');
-  if (result.status !== 'ready') throw new Error('Only a READY recalibration result can replace an active pose');
-  if (!/^apriltag:\d+$/.test(String(result.coordinateFrame)) || result.poseConvention !== 'cameraFromReferenceTag') {
-    throw new Error('The recalibrated pose is not expressed in a mapped AprilTag coordinate frame');
-  }
-  const matrix = result.matrix4x4;
-  if (!Array.isArray(matrix) || matrix.length !== 4 || matrix.some(row => !Array.isArray(row) || row.length !== 4 || row.some(value => !Number.isFinite(value)))) {
-    throw new Error('The recalibration result does not contain a valid 4x4 pose');
-  }
-  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
-  if (!fs.existsSync(summaryPath)) throw new Error('The base calibration summary is unavailable');
-  const summary = readJsonFile(summaryPath);
-  const extrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
-  if (!isWithin(calibrationDirectory, extrinsicsPath) || !fs.existsSync(extrinsicsPath)) {
-    throw new Error('The base extrinsics file is unavailable');
-  }
-  const extrinsics = readJsonFile(extrinsicsPath);
-  const previous = extrinsics.cameras?.[result.cameraId];
-  if (!previous?.solved) throw new Error(`No active extrinsic pose exists for ${result.cameraId}`);
-
-  const promotedAt = new Date().toISOString();
-  const stamp = promotedAt.replace(/[-:.]/g, '').replace('Z', 'Z');
-  const historyDirectory = path.join(resultsDirectory, 'history');
-  fs.mkdirSync(historyDirectory, { recursive: true });
-  const extrinsicsBackup = path.join(historyDirectory, `${stamp}-extrinsics-before-${result.cameraId}.json`);
-  const summaryBackup = path.join(historyDirectory, `${stamp}-summary-before-${result.cameraId}.json`);
-  fs.copyFileSync(extrinsicsPath, extrinsicsBackup);
-  fs.copyFileSync(summaryPath, summaryBackup);
-
-  const promotion = {
-    promotedAt,
-    resultFile,
-    resultCreatedAt: result.createdAt,
-    status: result.status,
-    rmsReprojectionErrorPx: result.rmsReprojectionErrorPx,
-    positionDeltaM: result.positionDeltaM,
-    rotationDeltaDeg: result.rotationDeltaDeg,
-    usedTagIds: result.usedTagIds || [],
-    backupPath: extrinsicsBackup,
-    summaryBackupPath: summaryBackup
-  };
-  extrinsics.cameras[result.cameraId] = {
-    ...previous,
-    solved: true,
-    status: 'ready',
-    matrix4x4: result.matrix4x4,
-    rotation3x3: result.rotation3x3,
-    translationM: result.translationM,
-    poseSource: 'quick-recalibration',
-    recalibration: promotion
-  };
-  extrinsics.updatedAt = promotedAt;
-  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { cameraId: result.cameraId, ...promotion }];
-  summary.updatedAt = promotedAt;
-  summary.activePoseUpdates = { ...(summary.activePoseUpdates || {}), [result.cameraId]: promotion };
-  fs.writeFileSync(extrinsicsPath, JSON.stringify(extrinsics, null, 2), 'utf8');
-  fs.writeFileSync(summaryPath, JSON.stringify(summary, null, 2), 'utf8');
-  addLog(`${result.cameraId} quick recalibration promoted to the active Splat calibration profile`);
-  return { ok: true, sessionId: session.id, cameraId: result.cameraId, promotion, extrinsicsPath };
-}
-
-function promoteFullArrayRecalibration(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) {
-    throw new Error('Wait for the active workflow before changing the calibration profile');
-  }
-  const session = calibrationSessionById(value.sessionId);
-  const calibrationDirectory = path.join(session.directory, 'analysis', 'calibration');
-  const resultsDirectory = path.join(calibrationDirectory, 'quick-recalibration', 'full-array');
-  const resultId = path.basename(String(value.resultId || ''));
-  const resultPath = path.resolve(resultsDirectory, resultId, 'result.json');
-  if (!resultId || !isWithin(resultsDirectory, resultPath) || !fs.existsSync(resultPath)) {
-    throw new Error('Select a saved full-array recalibration result');
-  }
-  const result = readJsonFile(resultPath);
-  if (result.sessionId !== session.id) throw new Error('The recalibration result belongs to a different profile');
-  if (result.status !== 'ready') throw new Error('All cameras must be READY before activating a full-array recalibration');
-  if (!/^apriltag:\d+$/.test(String(result.coordinateFrame)) || result.poseConvention !== 'cameraFromReferenceTag') {
-    throw new Error('The recalibrated poses are not expressed in a mapped AprilTag coordinate frame');
-  }
-  const cameraIds = session.cameras.map(camera => camera.id);
-  for (const cameraId of cameraIds) {
-    const camera = result.cameras?.[cameraId];
-    const matrix = camera?.matrix4x4;
-    if (camera?.status !== 'ready' || !Array.isArray(matrix) || matrix.length !== 4 || matrix.some(row => !Array.isArray(row) || row.length !== 4 || row.some(value => !Number.isFinite(value)))) {
-      throw new Error(`${cameraId} does not contain a READY 4x4 pose`);
-    }
-  }
-  if (result.derivedSessionId) return { ok:true, sessionId:result.derivedSessionId, baseSessionId:session.id, resultId, existing:true };
-  const summaryPath = path.join(calibrationDirectory, 'calibration-summary.json');
-  const summary = readJsonFile(summaryPath);
-  const baseExtrinsicsPath = path.resolve(summary.outputs?.extrinsics || path.join(calibrationDirectory, 'extrinsics.json'));
-  const baseIntrinsicsPath = path.resolve(summary.outputs?.intrinsics || path.join(calibrationDirectory, 'intrinsics.json'));
-  const baseTagMapPath = path.resolve(summary.outputs?.aprilTagMap || path.join(calibrationDirectory, 'apriltag-map.json'));
-  for (const required of [baseExtrinsicsPath, baseIntrinsicsPath, baseTagMapPath]) {
-    if (!isWithin(calibrationDirectory, required) || !fs.existsSync(required)) throw new Error('The base calibration profile is incomplete');
-  }
-  const createdAt = new Date().toISOString();
-  const derivedSessionId = `${session.id}-poses-${resultId}`;
-  const derivedDirectory = path.join(calibrationSessionRoot(), derivedSessionId);
-  const derivedCalibrationDirectory = path.join(derivedDirectory, 'analysis', 'calibration');
-  if (fs.existsSync(derivedDirectory)) throw new Error(`Derived profile ${derivedSessionId} already exists`);
-  fs.mkdirSync(derivedCalibrationDirectory, { recursive:true });
-  const intrinsicsPath = path.join(derivedCalibrationDirectory, 'intrinsics.json');
-  const tagMapPath = path.join(derivedCalibrationDirectory, 'apriltag-map.json');
-  const extrinsicsPath = path.join(derivedCalibrationDirectory, 'extrinsics.json');
-  const derivedSummaryPath = path.join(derivedCalibrationDirectory, 'calibration-summary.json');
-  fs.copyFileSync(baseIntrinsicsPath, intrinsicsPath);
-  fs.copyFileSync(baseTagMapPath, tagMapPath);
-  const extrinsics = readJsonFile(baseExtrinsicsPath);
-  const derivation = { createdAt, type:'full-array-pose-recovery', baseSessionId:session.id, resultId, resultPath };
-  for (const cameraId of cameraIds) {
-    const candidate = result.cameras[cameraId];
-    extrinsics.cameras[cameraId] = {
-      ...(extrinsics.cameras[cameraId] || {}), solved: true, status: 'ready',
-      matrix4x4: candidate.matrix4x4, rotation3x3: candidate.rotation3x3, translationM: candidate.translationM,
-      poseSource: 'full-array-recalibration',
-      recalibration: { ...derivation, rmsReprojectionErrorPx: candidate.rmsReprojectionErrorPx, usedTagIds: candidate.usedTagIds || [] }
-    };
-  }
-  extrinsics.sessionId = derivedSessionId;
-  extrinsics.updatedAt = createdAt;
-  extrinsics.derivedFrom = derivation;
-  extrinsics.poseUpdateHistory = [...(extrinsics.poseUpdateHistory || []), { type:'full-array-derived-profile', cameraIds, ...derivation }];
-  const derivedSummary = {
-    ...summary, sessionId:derivedSessionId, createdAt, updatedAt:createdAt, derivedFrom:derivation,
-    outputs:{ intrinsics:intrinsicsPath, extrinsics:extrinsicsPath, aprilTagMap:tagMapPath, summary:derivedSummaryPath },
-    activeFullArrayRecalibration:null,
-    activePoseUpdates:Object.fromEntries(cameraIds.map(cameraId => [cameraId, extrinsics.cameras[cameraId].recalibration]))
-  };
-  fs.writeFileSync(extrinsicsPath, JSON.stringify(extrinsics, null, 2), 'utf8');
-  fs.writeFileSync(derivedSummaryPath, JSON.stringify(derivedSummary, null, 2), 'utf8');
-  const baseSession = readJsonFile(session.sessionPath);
-  fs.writeFileSync(path.join(derivedDirectory, 'session.json'), JSON.stringify({
-    ...baseSession, id:derivedSessionId, createdAt, updatedAt:createdAt, derivedFrom:derivation, needsResolve:false,
-    solvedPoseCount:Array.isArray(baseSession.poses) ? baseSession.poses.length : baseSession.solvedPoseCount
-  }, null, 2), 'utf8');
-  result.derivedSessionId = derivedSessionId;
-  result.derivedProfilePath = derivedDirectory;
-  fs.writeFileSync(resultPath, JSON.stringify(result, null, 2), 'utf8');
-  addLog(`Created derived calibration profile ${derivedSessionId}; base profile ${session.id} was not modified`);
-  return { ok:true, sessionId:derivedSessionId, baseSessionId:session.id, resultId, cameraIds, derivation, directory:derivedDirectory, extrinsicsPath };
-}
-
 function validateCharucoBatchPoseCount(value) {
   const count = Number(value ?? config.charucoBatchPoseCount ?? 20);
   if (!Number.isInteger(count) || count < 1 || count > 300) throw new Error('ChArUco pose count must be between 1 and 300');
@@ -1851,9 +1616,10 @@ function validateCharucoBatchPoseCount(value) {
 }
 
 function existingCalibrationSummaryPath(sessionDirectory) {
+  const filtered = path.join(sessionDirectory, 'analysis', 'calibration-k1-filtered', 'calibration-summary.json');
   const preferred = path.join(sessionDirectory, 'analysis', 'calibration-v2', 'calibration-summary.json');
   const legacy = path.join(sessionDirectory, 'analysis', 'calibration', 'calibration-summary.json');
-  return fs.existsSync(preferred) ? preferred : legacy;
+  return fs.existsSync(filtered) ? filtered : fs.existsSync(preferred) ? preferred : legacy;
 }
 
 function calibrationSessionRoot() {
@@ -1906,10 +1672,7 @@ function calibrationSessions() {
         board: session.board || {},
         summary,
         needsResolve: session.needsResolve === true,
-        solvedPoseCount: session.solvedPoseCount ?? null,
-        recalibrations: quickRecalibrationResults(path.join(root, entry.name)),
-        fullArrayRecalibrations: fullArrayRecalibrationResults(path.join(root, entry.name)),
-        validations: calibrationValidationResults(path.join(root, entry.name))
+        solvedPoseCount: session.solvedPoseCount ?? null
       }];
     } catch { return []; }
   }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
@@ -1932,416 +1695,69 @@ function runCalibrationSolve(value = {}) {
   if (!fs.existsSync(CALIBRATION_PYTHON)) throw new Error('Calibration Python environment is not installed');
   const session = calibrationSessionById(value.sessionId);
   if (session.status !== 'captured') throw new Error('Finish and transfer the open ChArUco session before solving calibration');
-  const family = String(value.aprilTagFamily || '36H11').toUpperCase();
-  if (!['16H5', '25H9', '36H10', '36H11'].includes(family)) throw new Error('Unsupported AprilTag family');
-  const tagSizeM = Number(value.aprilTagSizeM || 0.17);
-  if (!(tagSizeM > 0 && tagSizeM <= 2)) throw new Error('Enter the physical AprilTag black-square size in meters');
   for (const script of Object.values(CALIBRATION_SCRIPTS)) if (!fs.existsSync(script)) throw new Error(`Calibration stage is missing: ${path.basename(script)}`);
   calibrationJob = {
     state: 'running', mode: 'solve', phase: 'Detecting ChArUco boards and solving rig geometry',
     sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
   };
   const options = { cwd: ROOT, windowsHide: true, timeout: 15 * 60 * 1000, maxBuffer: 20 * 1024 * 1024 };
-  const outputDirectory = path.join(session.directory, 'analysis', 'calibration-v2');
+  const analysisDirectory = path.join(session.directory, 'analysis');
+  const outputDirectory = path.join(analysisDirectory, 'calibration-k1-filtered');
+  const auditPath = path.join(analysisDirectory, 'observation-geometry-audit.json');
+  const diagnosticPath = path.join(analysisDirectory, 'intrinsic-k1-diagnostic.json');
+  const filteredPath = path.join(analysisDirectory, 'intrinsic-k1-filtered-diagnostic.json');
+  const selectionPath = path.join(analysisDirectory, 'intrinsic-k1-observation-selection.json');
+  const intrinsicsPath = path.join(outputDirectory, 'intrinsics.json');
+  const extrinsicsPath = path.join(outputDirectory, 'extrinsics-camera-frame.json');
+  const summaryPath = path.join(outputDirectory, 'calibration-summary.json');
   (async () => {
-    calibrationJob.phase = 'Stage 1/3: solving per-camera intrinsics';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.intrinsics, '--session', session.sessionPath], options);
-    calibrationJob.phase = 'Stage 2/3: solving ChArUco-only rig extrinsics';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.extrinsics, '--session', session.sessionPath], options);
-    calibrationJob.phase = 'Stage 3/3: building the fixed AprilTag map';
-    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.tagMap, '--session', session.sessionPath, '--output-dir', outputDirectory, '--april-tag-family', family, '--april-tag-size-m', String(tagSizeM)], options);
-    const result = readJsonFile(path.join(outputDirectory, 'calibration-summary.json'));
+    fs.mkdirSync(outputDirectory, { recursive:true });
+    calibrationJob.phase = 'Stage 1/6: auditing ChArUco observation geometry';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.audit, '--session', session.sessionPath, '--min-corners', '9', '--output', auditPath], options);
+    calibrationJob.phase = 'Stage 2/6: diagnosing K1 intrinsic stability';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.diagnoseK1, '--session', session.sessionPath, '--min-corners', '9', '--splits', '40', '--train-fraction', '0.70', '--seed', '20260903', '--output', diagnosticPath], options);
+    calibrationJob.phase = 'Stage 3/6: filtering observations per camera and pose';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.filterK1, '--session', session.sessionPath, '--min-corners', '9', '--absolute-threshold-px', '1.2', '--sigma', '3.0', '--max-reject-fraction', '0.15', '--iterations', '3', '--output', filteredPath], options);
+    calibrationJob.phase = 'Stage 4/6: exporting the accepted observation selection';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.exportSelection, '--diagnostic', filteredPath, '--output', selectionPath], options);
+    calibrationJob.phase = 'Stage 5/6: solving filtered K1 intrinsics';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.intrinsics, '--session', session.sessionPath, '--selection', selectionPath, '--model', 'pinhole_k1', '--min-corners', '9', '--output', intrinsicsPath], options);
+    calibrationJob.phase = 'Stage 6/6: solving rig extrinsics relative to cam-1';
+    await execFileAsync(CALIBRATION_PYTHON, [CALIBRATION_SCRIPTS.extrinsics, '--session', session.sessionPath, '--intrinsics', intrinsicsPath, '--selection', selectionPath, '--reference-camera', 'cam-1', '--min-corners', '9', '--max-pnp-rms-px', '2.0', '--max-pair-translation-m', '0.05', '--max-pair-rotation-deg', '5.0', '--output', extrinsicsPath], options);
+    const intrinsics = readJsonFile(intrinsicsPath);
+    const extrinsics = readJsonFile(extrinsicsPath);
+    const selection = readJsonFile(selectionPath);
+    const cameras = session.cameras.map(camera => camera.id);
+    const cameraQuality = Object.fromEntries(cameras.map(cameraId => {
+      const intrinsic = intrinsics.cameras?.[cameraId] || {};
+      const extrinsic = extrinsics.cameras?.[cameraId] || {};
+      const decisions = selection.cameras?.[cameraId] || {};
+      const boardRows = (extrinsics.boardPoseQuality || []).filter(row => row.cameraId === cameraId);
+      return [cameraId, {
+        validViews:intrinsic.validViews || 0,
+        rejectedIntrinsicViews:(decisions.rejected || []).length,
+        rmsReprojectionErrorPx:intrinsic.rmsReprojectionErrorPx ?? null,
+        intrinsicsStatus:intrinsic.status || 'unavailable',
+        extrinsicsStatus:extrinsic.status || 'unavailable',
+        acceptedBoardPoses:boardRows.filter(row => row.accepted).length,
+        rejectedBoardPoses:boardRows.filter(row => !row.accepted).length
+      }];
+    }));
+    const result = {
+      schemaVersion:2, createdAt:new Date().toISOString(), sessionId:session.id,
+      status:extrinsics.connected && cameras.every(id => intrinsics.cameras?.[id]?.solved) ? 'ready' : 'provisional',
+      referenceCameraId:'cam-1', coordinateFrame:'camera:cam-1', poseConvention:'cameraFromReferenceCamera',
+      intrinsicsSolved:cameras.filter(id => intrinsics.cameras?.[id]?.solved).length,
+      extrinsicsSolved:cameras.filter(id => extrinsics.cameras?.[id]?.solved).length,
+      cameraQuality,
+      outputs:{ audit:auditPath, diagnostic:diagnosticPath, filteredDiagnostic:filteredPath, selection:selectionPath, intrinsics:intrinsicsPath, extrinsics:extrinsicsPath, summary:summaryPath }
+    };
+    fs.writeFileSync(summaryPath, JSON.stringify(result, null, 2), 'utf8');
     markCharucoSessionSolved(ROOT, config.outputRoot, session.id);
-    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Calibration v2 outputs generated', completedAt: new Date().toISOString(), result };
+    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Filtered cam-1 calibration outputs generated', completedAt: new Date().toISOString(), result };
   })().catch(error => {
     calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Calibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
   });
-  return calibrationJob;
-}
-
-async function runQuickRecalibration(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
-  const session = calibrationSessionById(value.sessionId);
-  const summaryPath = path.join(session.directory, 'analysis', 'calibration', 'calibration-summary.json');
-  if (!fs.existsSync(summaryPath)) throw new Error('Run the full calibration for this session first');
-  const target = session.cameras.find(item => item.id === value.cameraId);
-  if (!target) throw new Error('Select a camera from the calibrated session');
-  const fleet = session.cameras.map(camera => {
-    const current = config.phones.find(item => item.id === camera.id) || camera;
-    return { ...camera, ...current };
-  });
-  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
-  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
-  calibrationJob = {
-    state: 'running', mode: 'recalibrate', phase: `Arming ${fleet.length}-camera AprilTag validation`,
-    sessionId: session.id, cameraId: target.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
-  };
-  const python = config.pythonExecutable || 'python';
-  const cli = cameraScopeCli();
-  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 10 * 1024 * 1024 });
-  try {
-    await Promise.all(fleet.map(phone => run(python, [
-      cli, '--host', phone.ip, '--timeout', '4', 'set', '--no-stream', '--capture', '--no-raw'
-    ])));
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    calibrationJob.phase = `Capturing synchronized AprilTags with ${fleet.length} cameras`;
-    const captured = await run(python, [
-      cli, 'capture-sequence', '--hosts', ...fleet.map(phone => phone.ip), '--jobs', String(fleet.length),
-      '--align-first', '--frame-count', '1', '--jpeg-quality', String(Number(config.jpegQuality) || 90),
-      '--delay-ms', '500', '--completion-timeout', '60', '--prefix', `quick-array-${target.id}`
-    ]);
-    const report = parseCliJson(captured.stdout);
-    const capturesDir = path.join(session.directory, 'analysis', 'calibration', 'quick-recalibration', 'captures');
-    const captureId = `array-${Date.now()}`;
-    const captureDir = path.join(capturesDir, captureId);
-    fs.mkdirSync(captureDir, { recursive: true });
-    const reportByHost = new Map((report.results || []).map(result => [result.host, result]));
-    const capturedFrames = fleet.flatMap(phone => {
-      const phoneResult = reportByHost.get(phone.ip);
-      const frame = phoneResult?.frames?.find(item => item.event === 'sequenceFrameSaved' && item.file);
-      return frame ? [{ phone, frame }] : [];
-    });
-    if (!capturedFrames.some(item => item.phone.id === target.id)) {
-      throw new Error(`CameraScope did not save the target frame for ${target.id}`);
-    }
-    calibrationJob.phase = `Transferring ${capturedFrames.length} array validation frames`;
-    const images = await Promise.all(capturedFrames.map(async ({ phone, frame }) => {
-      const imagePath = path.join(captureDir, `${phone.id}.jpg`);
-      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', frame.file, imagePath]);
-      return {
-        cameraId: phone.id,
-        imagePath,
-        sourcePath: frame.file,
-        actualLeaderNs: frame.actualLeaderNs ?? null
-      };
-    }));
-    const imageSetPath = path.join(captureDir, 'image-set.json');
-    fs.writeFileSync(imageSetPath, JSON.stringify({
-      schemaVersion: 1,
-      createdAt: new Date().toISOString(),
-      sessionId: session.id,
-      targetCameraId: target.id,
-      captureReport: report.savedTo || null,
-      images
-    }, null, 2), 'utf8');
-    calibrationJob.phase = `Robustly solving ${target.id} against the stationary array`;
-    const solved = await run(CALIBRATION_PYTHON, [
-      CALIBRATION_SCRIPT, '--mode', 'recalibrate', '--calibration', summaryPath,
-      '--camera-id', target.id, '--image-set', imageSetPath
-    ], { timeout: 5 * 60 * 1000 });
-    calibrationJob = {
-      ...calibrationJob,
-      state: 'complete',
-      phase: `${target.id} pose recalibrated with ${images.length}-camera validation`,
-      completedAt: new Date().toISOString(),
-      result: parseCliJson(solved.stdout)
-    };
-  } catch (error) {
-    calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Quick recalibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
-  } finally {
-    const restored = await Promise.allSettled(fleet.map(phone => run(python, [
-      cli, '--host', phone.ip, '--timeout', '4', 'set', '--stream', '--capture', '--no-raw'
-    ])));
-    const restoreFailures = restored.filter(item => item.status === 'rejected').length;
-    if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
-  }
-  return calibrationJob;
-}
-
-async function runCalibrationValidation(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
-  const session = calibrationSessionById(value.sessionId);
-  const analysisDirectory = path.join(session.directory, 'analysis', 'calibration-v2');
-  const summaryPath = existingCalibrationSummaryPath(session.directory);
-  if (!fs.existsSync(summaryPath)) throw new Error('Generate the calibration profile before validating it');
-  const passRmsPx = Number(value.passRmsPx ?? 1.5);
-  if (!(passRmsPx > 0 && passRmsPx <= 20)) throw new Error('Validation threshold must be between 0 and 20 pixels');
-  const fleet = await Promise.all(session.cameras.map(async camera => {
-    const phone = { ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) };
-    return { ...phone, ip:await currentPhoneIp(phone) };
-  }));
-  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
-  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
-  calibrationJob = {
-    state: 'running', mode: 'validate', phase: `Arming ${fleet.length}-camera calibration validation`,
-    sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
-  };
-  const python = config.pythonExecutable || 'python';
-  const cli = cameraScopeCli();
-  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd: ROOT, windowsHide: true, timeout: options.timeout || 90000, maxBuffer: 20 * 1024 * 1024 });
-  try {
-    await Promise.all(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:false, capture:true, rawEnabled:false })));
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    calibrationJob.phase = `Capturing fresh fixed-AprilTag images with ${fleet.length} cameras`;
-    const captureId = `validation-${Date.now()}`;
-    const captureDir = path.join(analysisDirectory, 'validation-captures', captureId);
-    fs.mkdirSync(captureDir, { recursive: true });
-    const captures = await Promise.all(fleet.map(async phone => {
-      const fileName = `${captureId}-${phone.id}.jpg`;
-      const requestId = `${captureId}-${phone.id}`;
-      const remoteFile = `/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/${fileName}`;
-      try {
-        await run(python, [cli, '--host', phone.ip, '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', captureId, '--request-id', requestId, '--file-name', fileName], { timeout:30000 });
-        return { phone, remoteFile, transport:'wireless' };
-      } catch {
-        await adbUdpCommand(phone.serial, { cmd:'captureJpeg', requestId, fileName });
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        return { phone, remoteFile, transport:'usb' };
-      }
-    }));
-    calibrationJob.phase = `Transferring ${captures.length} full-array frames`;
-    const images = await Promise.all(captures.map(async ({ phone, remoteFile, transport }) => {
-      const imagePath = path.join(captureDir, `${phone.id}.jpg`);
-      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', remoteFile, imagePath]);
-      return { cameraId:phone.id, imagePath, sourcePath:remoteFile, transport, actualLeaderNs:null };
-    }));
-    const imageSetPath = path.join(captureDir, 'image-set.json');
-    fs.writeFileSync(imageSetPath, JSON.stringify({
-      schemaVersion: 1, createdAt: new Date().toISOString(), sessionId: session.id,
-      captureMode: 'calibration_validation', synchronized:false, captureReport:null, images
-    }, null, 2), 'utf8');
-    calibrationJob.phase = `Reprojecting the saved calibration into ${fleet.length} fresh images`;
-    const validationsDirectory = path.join(analysisDirectory, 'validations');
-    const outputPath = path.join(validationsDirectory, `${captureId}.json`);
-    const annotationsDirectory = path.join(captureDir, 'annotations');
-    await run(CALIBRATION_PYTHON, [
-      CALIBRATION_SCRIPTS.validate, '--calibration', summaryPath, '--image-set', imageSetPath,
-      '--pass-rms-px', String(passRmsPx), '--output', outputPath, '--annotations-dir', annotationsDirectory
-    ], { timeout: 15 * 60 * 1000 });
-    const result = readJsonFile(outputPath);
-    Object.assign(result, { captureId, imageSetPath, annotationsDirectory });
-    fs.writeFileSync(outputPath, JSON.stringify(result, null, 2), 'utf8');
-    calibrationJob = {
-      ...calibrationJob, state: 'complete', phase: `Validation ${String(result.status).toUpperCase()}: ${result.passCameraCount} of ${result.cameraCount} cameras passed`,
-      completedAt: new Date().toISOString(), result
-    };
-  } catch (error) {
-    calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Calibration validation failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
-  } finally {
-    const restored = await Promise.allSettled(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:true, capture:true, rawEnabled:false })));
-    const restoreFailures = restored.filter(item => item.status === 'rejected').length;
-    if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
-  }
-  return calibrationJob;
-}
-
-async function runSelectedCameraRecalibration(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
-  const session = calibrationSessionById(value.sessionId);
-  const selectedCameraIds = [...new Set((value.cameraIds || []).map(String))];
-  if (!selectedCameraIds.length) throw new Error('Select at least one camera to recalibrate');
-  const knownCameraIds = new Set(session.cameras.map(camera => camera.id));
-  const unknown = selectedCameraIds.filter(cameraId => !knownCameraIds.has(cameraId));
-  if (unknown.length) throw new Error(`Unknown cameras: ${unknown.join(', ')}`);
-  const analysisDirectory = path.join(session.directory, 'analysis', 'calibration-v2');
-  const summaryPath = existingCalibrationSummaryPath(session.directory);
-  if (!fs.existsSync(summaryPath)) throw new Error('Generate the base calibration profile before recalibrating cameras');
-  const fleet = await Promise.all(session.cameras.map(async camera => {
-    const phone = { ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) };
-    return { ...phone, ip:await currentPhoneIp(phone) };
-  }));
-  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
-  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
-  calibrationJob = { state:'running', mode:'recalibrate-selected', phase:`Arming ${fleet.length}-camera reference capture`, sessionId:session.id, selectedCameraIds, startedAt:new Date().toISOString(), completedAt:null, result:null, failure:null };
-  const python = config.pythonExecutable || 'python';
-  const cli = cameraScopeCli();
-  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd:ROOT, windowsHide:true, timeout:options.timeout || 90000, maxBuffer:20 * 1024 * 1024 });
-  let resultPath = null;
-  try {
-    await Promise.all(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:false, capture:true, rawEnabled:false })));
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const captureId = `recalibrate-selected-${Date.now()}`;
-    const attemptDirectory = path.join(analysisDirectory, 'recalibration-attempts', captureId);
-    const captureDirectory = path.join(attemptDirectory, 'capture');
-    fs.mkdirSync(captureDirectory, { recursive:true });
-    calibrationJob.phase = `Capturing all ${fleet.length} cameras; recalculating ${selectedCameraIds.length}`;
-    const captures = await Promise.all(fleet.map(async phone => {
-      const fileName = `${captureId}-${phone.id}.jpg`;
-      const requestId = `${captureId}-${phone.id}`;
-      const remoteFile = `/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/${fileName}`;
-      try {
-        await run(python, [cli, '--host', phone.ip, '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', captureId, '--request-id', requestId, '--file-name', fileName], { timeout:30000 });
-        return { phone, remoteFile, transport:'wireless' };
-      } catch {
-        await adbUdpCommand(phone.serial, { cmd:'captureJpeg', requestId, fileName });
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        return { phone, remoteFile, transport:'usb' };
-      }
-    }));
-    calibrationJob.phase = `Transferring ${captures.length} fresh array images`;
-    const images = await Promise.all(captures.map(async ({ phone, remoteFile, transport }) => {
-      const imagePath = path.join(captureDirectory, `${phone.id}.jpg`);
-      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', remoteFile, imagePath]);
-      return { cameraId:phone.id, imagePath, sourcePath:remoteFile, transport };
-    }));
-    const imageSetPath = path.join(captureDirectory, 'image-set.json');
-    fs.writeFileSync(imageSetPath, JSON.stringify({ schemaVersion:1, createdAt:new Date().toISOString(), sessionId:session.id, captureMode:'selected_camera_recalibration', images }, null, 2), 'utf8');
-    const stamp = new Date().toISOString().replace(/[-:.]/g, '');
-    const derivedSessionId = `${session.id}-recal-${stamp}`;
-    const generatedDirectory = path.join(attemptDirectory, 'generated-calibration');
-    resultPath = path.join(generatedDirectory, 'recalibration-result.json');
-    calibrationJob.phase = `Robustly solving ${selectedCameraIds.join(', ')} against the fixed tag map`;
-    const scriptArgs = [CALIBRATION_SCRIPTS.recalibrateSelected, '--calibration', summaryPath, '--image-set', imageSetPath, '--output-dir', generatedDirectory, '--session-id', derivedSessionId];
-    for (const cameraId of selectedCameraIds) scriptArgs.push('--camera-id', cameraId);
-    try { await run(CALIBRATION_PYTHON, scriptArgs, { timeout:15 * 60 * 1000 }); }
-    catch (error) {
-      if (!fs.existsSync(resultPath)) throw error;
-    }
-    const result = readJsonFile(resultPath);
-    if (result.status !== 'ready') {
-      calibrationJob = { ...calibrationJob, state:'complete', phase:'Selective recalibration rejected; base profile unchanged', completedAt:new Date().toISOString(), result };
-      return calibrationJob;
-    }
-    const derivedDirectory = path.join(calibrationSessionRoot(), derivedSessionId);
-    const derivedCalibrationDirectory = path.join(derivedDirectory, 'analysis', 'calibration-v2');
-    if (fs.existsSync(derivedDirectory)) throw new Error(`Derived profile already exists: ${derivedSessionId}`);
-    fs.mkdirSync(derivedCalibrationDirectory, { recursive:true });
-    for (const fileName of ['intrinsics.json', 'extrinsics.json', 'apriltag-map.json', 'calibration-summary.json', 'recalibration-result.json']) {
-      fs.copyFileSync(path.join(generatedDirectory, fileName), path.join(derivedCalibrationDirectory, fileName));
-    }
-    const derivedSummaryPath = path.join(derivedCalibrationDirectory, 'calibration-summary.json');
-    const derivedSummary = readJsonFile(derivedSummaryPath);
-    derivedSummary.outputs = Object.fromEntries(Object.entries(derivedSummary.outputs).map(([key, file]) => [key, path.join(derivedCalibrationDirectory, path.basename(file))]));
-    fs.writeFileSync(derivedSummaryPath, JSON.stringify(derivedSummary, null, 2), 'utf8');
-    const baseSession = readJsonFile(session.sessionPath);
-    fs.writeFileSync(path.join(derivedDirectory, 'session.json'), JSON.stringify({ ...baseSession, id:derivedSessionId, createdAt:result.createdAt, updatedAt:result.createdAt, derivedFrom:{ type:'selected-camera-recalibration', baseSessionId:session.id, selectedCameraIds, resultPath:path.join(derivedCalibrationDirectory, 'recalibration-result.json') }, needsResolve:false }, null, 2), 'utf8');
-    result.derivedSessionId = derivedSessionId;
-    result.derivedProfilePath = derivedDirectory;
-    fs.writeFileSync(path.join(derivedCalibrationDirectory, 'recalibration-result.json'), JSON.stringify(result, null, 2), 'utf8');
-    calibrationJob = { ...calibrationJob, state:'complete', phase:`Created derived calibration ${derivedSessionId}; base unchanged`, completedAt:new Date().toISOString(), result };
-    addLog(`Selective recalibration created ${derivedSessionId} from ${session.id}; updated ${selectedCameraIds.join(', ')}`);
-  } catch (error) {
-    calibrationJob = { ...calibrationJob, state:'failed', phase:'Selective camera recalibration failed', completedAt:new Date().toISOString(), failure:String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
-  } finally {
-    const restored = await Promise.allSettled(fleet.map(phone => adbUdpCommand(phone.serial, { cmd:'set', cameraId:config.cameraFacing === 'front' ? '1' : '0', streamEnabled:true, capture:true, rawEnabled:false })));
-    const restoreFailures = restored.filter(item => item.status === 'rejected').length;
-    if (restoreFailures) calibrationJob.previewWarning = `${restoreFailures} camera previews could not be restored`;
-  }
-  return calibrationJob;
-}
-
-async function rebuildCalibrationTagMap(value = {}) {
-  if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
-  const session = calibrationSessionById(value.sessionId);
-  const baseSummaryPath = existingCalibrationSummaryPath(session.directory);
-  if (!fs.existsSync(baseSummaryPath)) throw new Error('Generate the base calibration profile before rebuilding its tag map');
-  const baseSummary = readJsonFile(baseSummaryPath);
-  const cameraFramePath = baseSummary.outputs?.extrinsicsCameraFrame;
-  const intrinsicsPath = baseSummary.outputs?.intrinsics;
-  const baseTagMap = baseSummary.outputs?.aprilTagMap && fs.existsSync(baseSummary.outputs.aprilTagMap)
-    ? readJsonFile(baseSummary.outputs.aprilTagMap) : {};
-  const tagSizeM = Number(value.aprilTagSizeM ?? baseTagMap.tagSizeM ?? 0.16);
-  if (!(tagSizeM >= 0.01 && tagSizeM <= 1)) throw new Error('AprilTag black-square size must be between 0.01 and 1 meter');
-  const tagSizeOverrides = String(value.tagSizeOverrides || '').split(',').map(item => item.trim()).filter(Boolean);
-  for (const override of tagSizeOverrides) {
-    if (!/^\d+:(?:0|[1-9]\d*)(?:\.\d+)?$/.test(override) || !(Number(override.split(':')[1]) >= 0.01 && Number(override.split(':')[1]) <= 1)) {
-      throw new Error(`Invalid tag-size override ${override}; use ID:METERS`);
-    }
-  }
-  if (!cameraFramePath || !fs.existsSync(cameraFramePath)) throw new Error('The base profile has no ChArUco camera-frame extrinsics');
-  const fleet = await Promise.all(session.cameras.map(async camera => {
-    const phone = { ...camera, ...(config.phones.find(item => item.id === camera.id) || {}) };
-    return { ...phone, ip:await currentPhoneIp(phone) };
-  }));
-  const unavailable = fleet.filter(phone => !phone.ip || !phone.serial);
-  if (unavailable.length) throw new Error(`Missing IP or ADB serial for: ${unavailable.map(phone => phone.id).join(', ')}`);
-  calibrationJob = { state:'running', mode:'rebuild-tag-map', phase:`Arming ${fleet.length}-camera tag-map capture`, sessionId:session.id, startedAt:new Date().toISOString(), completedAt:null, result:null, failure:null };
-  const python = config.pythonExecutable || 'python';
-  const cli = cameraScopeCli();
-  const run = (executable, args, options = {}) => execFileAsync(executable, args, { cwd:ROOT, windowsHide:true, timeout:options.timeout || 90000, maxBuffer:20 * 1024 * 1024 });
-  try {
-    const cameraId = config.cameraFacing === 'front' ? '1' : '0';
-    const armed = await Promise.all(fleet.map(async phone => {
-      try {
-        await run(python, [cli, '--host', phone.ip, '--timeout', '8', 'set',
-          '--camera', cameraId, '--capture', '--stream', '--iso', String(Number(config.iso) || 100),
-          '--exposure-ms', String(Number(config.exposureMs) || 8), '--frame-ms', String(1000 / (Number(config.frameRate) || 30))
-        ], { timeout:20000 });
-        return { phone, transport:'wireless' };
-      } catch (wirelessError) {
-        try {
-          await adbUdpCommand(phone.serial, { cmd:'set', cameraId, streamEnabled:true, capture:true, rawEnabled:false }, 12000);
-          addLog(`Tag-map arm used USB fallback for ${phone.id}`);
-          return { phone, transport:'usb' };
-        } catch (usbError) {
-          const detail = String(usbError.stderr || usbError.message || wirelessError.stderr || wirelessError.message || 'timed out').trim().split(/\r?\n/).at(-1);
-          addLog(`Tag-map arm skipped ${phone.id}: ${detail}`);
-          return { phone, error:detail };
-        }
-      }
-    }));
-    const readyFleet = armed.filter(item => !item.error).map(item => item.phone);
-    const skippedFleet = armed.filter(item => item.error);
-    if (readyFleet.length < 2) throw new Error(`Only ${readyFleet.length} cameras could be armed for the tag-map capture`);
-    if (skippedFleet.length) calibrationJob.captureWarning = `Skipped ${skippedFleet.map(item => item.phone.id).join(', ')} after wireless and USB timeouts`;
-    await new Promise(resolve => setTimeout(resolve, 1000));
-    const captureId = `tag-map-${Date.now()}`;
-    const attemptDirectory = path.join(session.directory, 'analysis', 'calibration-v2', 'tag-map-attempts', captureId);
-    const captureDirectory = path.join(attemptDirectory, 'capture');
-    fs.mkdirSync(captureDirectory, { recursive:true });
-    calibrationJob.phase = `Capturing ${readyFleet.length} well-exposed tag-map images`;
-    const captures = await Promise.all(readyFleet.map(async phone => {
-      const fileName = `${captureId}-${phone.id}.jpg`;
-      const requestId = `${captureId}-${phone.id}`;
-      const remoteFile = `/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/${fileName}`;
-      try {
-        await run(python, [cli, '--host', phone.ip, '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', captureId, '--request-id', requestId, '--file-name', fileName], { timeout:30000 });
-        return { phone, remoteFile, transport:'wireless' };
-      } catch {
-        await adbUdpCommand(phone.serial, { cmd:'captureJpeg', requestId, fileName });
-        await new Promise(resolve => setTimeout(resolve, 1200));
-        return { phone, remoteFile, transport:'usb' };
-      }
-    }));
-    const images = await Promise.all(captures.map(async ({ phone, remoteFile, transport }) => {
-      const imagePath = path.join(captureDirectory, `${phone.id}.jpg`);
-      await run(config.adbExecutable || 'adb', ['-s', phone.serial, 'pull', remoteFile, imagePath]);
-      return { cameraId:phone.id, imagePath, sourcePath:remoteFile, transport };
-    }));
-    const imageSetPath = path.join(captureDirectory, 'image-set.json');
-    fs.writeFileSync(imageSetPath, JSON.stringify({ schemaVersion:1, createdAt:new Date().toISOString(), sessionId:session.id, captureMode:'tag_map_rebuild', images }, null, 2), 'utf8');
-    const stamp = new Date().toISOString().replace(/[-:.]/g, '');
-    const derivedSessionId = `${session.id}-tagmap-${stamp}`;
-    const generatedDirectory = path.join(attemptDirectory, 'generated-calibration');
-    calibrationJob.phase = 'Building robust multiview AprilTag map; camera poses remain fixed';
-    const mapArgs = [CALIBRATION_SCRIPTS.tagMap, '--session', session.sessionPath, '--intrinsics', intrinsicsPath, '--extrinsics', cameraFramePath, '--image-set', imageSetPath, '--output-dir', generatedDirectory, '--april-tag-family', baseTagMap.family || '36H11', '--april-tag-size-m', String(tagSizeM)];
-    for (const override of tagSizeOverrides) mapArgs.push('--tag-size-override', override);
-    await run(CALIBRATION_PYTHON, mapArgs, { timeout:15 * 60 * 1000 });
-    const result = readJsonFile(path.join(generatedDirectory, 'calibration-summary.json'));
-    if (result.status !== 'ready') {
-      calibrationJob = { ...calibrationJob, state:'complete', phase:'New tag map rejected; base profile unchanged', completedAt:new Date().toISOString(), result };
-      return calibrationJob;
-    }
-    const derivedDirectory = path.join(calibrationSessionRoot(), derivedSessionId);
-    const derivedCalibrationDirectory = path.join(derivedDirectory, 'analysis', 'calibration-v2');
-    if (fs.existsSync(derivedDirectory)) throw new Error(`Derived profile already exists: ${derivedSessionId}`);
-    fs.mkdirSync(derivedCalibrationDirectory, { recursive:true });
-    fs.copyFileSync(intrinsicsPath, path.join(derivedCalibrationDirectory, 'intrinsics.json'));
-    fs.copyFileSync(cameraFramePath, path.join(derivedCalibrationDirectory, 'extrinsics-camera-frame.json'));
-    for (const fileName of ['extrinsics.json', 'apriltag-map.json', 'calibration-summary.json']) fs.copyFileSync(path.join(generatedDirectory, fileName), path.join(derivedCalibrationDirectory, fileName));
-    for (const fileName of ['extrinsics.json', 'apriltag-map.json']) {
-      const filePath = path.join(derivedCalibrationDirectory, fileName);
-      const payload = readJsonFile(filePath);
-      payload.sessionId = derivedSessionId;
-      fs.writeFileSync(filePath, JSON.stringify(payload, null, 2), 'utf8');
-    }
-    const derivedSummaryPath = path.join(derivedCalibrationDirectory, 'calibration-summary.json');
-    const derivedSummary = readJsonFile(derivedSummaryPath);
-    derivedSummary.sessionId = derivedSessionId;
-    derivedSummary.outputs = Object.fromEntries(Object.entries(derivedSummary.outputs).map(([key, file]) => [key, path.join(derivedCalibrationDirectory, path.basename(file))]));
-    fs.writeFileSync(derivedSummaryPath, JSON.stringify(derivedSummary, null, 2), 'utf8');
-    const baseSession = readJsonFile(session.sessionPath);
-    fs.writeFileSync(path.join(derivedDirectory, 'session.json'), JSON.stringify({ ...baseSession, id:derivedSessionId, createdAt:derivedSummary.createdAt, updatedAt:derivedSummary.createdAt, derivedFrom:{ type:'tag-map-rebuild', baseSessionId:session.id, imageSetPath }, needsResolve:false }, null, 2), 'utf8');
-    Object.assign(result, { derivedSessionId, derivedProfilePath:derivedDirectory });
-    calibrationJob = { ...calibrationJob, state:'complete', phase:`Created derived calibration ${derivedSessionId} with a new tag map`, completedAt:new Date().toISOString(), result };
-    addLog(`Tag-map rebuild created ${derivedSessionId} from ${session.id}; ChArUco camera poses retained`);
-  } catch (error) {
-    calibrationJob = { ...calibrationJob, state:'failed', phase:'Tag-map rebuild failed', completedAt:new Date().toISOString(), failure:String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
-  } finally {
-    const cameraId = config.cameraFacing === 'front' ? '1' : '0';
-    const restored = await Promise.allSettled(fleet.map(phone => run(python, [cli, '--host', phone.ip, '--timeout', '5', 'set', '--camera', cameraId, '--stream', '--capture'], { timeout:15000 })));
-    if (restored.some(item => item.status === 'rejected')) calibrationJob.previewWarning = 'Some camera previews could not be restored';
-  }
   return calibrationJob;
 }
 
@@ -2349,15 +1765,6 @@ async function colorFleetState() {
   const phones = selectedPhones(config);
   const results = await readColorProcessingRobust(phones);
   return { ...summarizeColorProcessing(results), configured: cloneColorProcessing(config.colorProcessing), phones: results };
-}
-
-function calibrationValidationResults(sessionDirectory) {
-  const directory = path.join(sessionDirectory, 'analysis', 'calibration-v2', 'validations');
-  if (!fs.existsSync(directory)) return [];
-  return fs.readdirSync(directory, { withFileTypes:true }).filter(entry => entry.isFile() && entry.name.endsWith('.json')).flatMap(entry => {
-    try { return [{ ...readJsonFile(path.join(directory, entry.name)), fileName:entry.name }]; }
-    catch { return []; }
-  }).sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
 }
 
 async function colorCommandResults(phones, payload, wirelessResults) {
@@ -2877,9 +2284,6 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
     if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
     if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
-    if (url.pathname === '/api/calibration/validate' && req.method === 'POST') return json(res,200,await runCalibrationValidation(await body(req)));
-    if (url.pathname === '/api/calibration/recalibrate-selected' && req.method === 'POST') return json(res,200,await runSelectedCameraRecalibration(await body(req)));
-    if (url.pathname === '/api/calibration/rebuild-tag-map' && req.method === 'POST') return json(res,200,await rebuildCalibrationTagMap(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions(url.searchParams.get('session')));
     if (url.pathname === '/api/human4d' && req.method === 'GET') return json(res,200,human4dState());

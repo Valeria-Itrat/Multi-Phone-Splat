@@ -30,11 +30,16 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
     extrinsics_path = Path(summary["outputs"]["extrinsics"])
     intrinsics = load_json(intrinsics_path)["cameras"]
     extrinsics_document = load_json(extrinsics_path)
-    if extrinsics_document.get("poseConvention") != "cameraFromReferenceTag":
-        raise ValueError("Calibration extrinsics must use cameraFromReferenceTag")
     coordinate_frame = str(extrinsics_document.get("coordinateFrame", ""))
-    if not coordinate_frame.startswith("apriltag:"):
-        raise ValueError("Calibration must be rebased to a mapped AprilTag coordinate frame")
+    expected_convention = (
+        "cameraFromReferenceTag"
+        if coordinate_frame.startswith("apriltag:")
+        else "cameraFromReferenceCamera"
+    )
+    if not (coordinate_frame.startswith("apriltag:") or coordinate_frame.startswith("camera:")):
+        raise ValueError("Calibration must use an AprilTag or reference-camera coordinate frame")
+    if extrinsics_document.get("poseConvention") != expected_convention:
+        raise ValueError(f"Calibration extrinsics must use {expected_convention}")
     extrinsics = extrinsics_document["cameras"]
 
     image_paths = sorted(
@@ -182,7 +187,7 @@ def main() -> int:
     parser.add_argument("--device", default="cuda")
     parser.add_argument(
         "--calibration-summary",
-        help="Calibration summary whose intrinsics and tag0-relative extrinsics condition DA3",
+        help="Calibration summary whose intrinsics and reference-frame extrinsics condition DA3",
     )
     parser.add_argument("--camera-ids", help="Comma-separated camera IDs to include")
     parser.add_argument(

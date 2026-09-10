@@ -1,124 +1,35 @@
-# Calibration v2 — minimal pipeline
+# Calibration pipeline
 
-This folder intentionally separates calibration into four auditable stages.
-It reads the same transferred `session.json` / frame manifests used by the
-previous `charuco_calibrate.py` script and writes JSON artifacts under
-`analysis/calibration-v2/` by default.
+The application uses a single ChArUco calibration path. The resulting rig coordinate system is fixed to `cam-1`; no validation or recalibration stage modifies camera poses.
 
-## 1. Intrinsics
+The **Solve Calibration** action in the web interface runs these stages:
 
-```bash
-python scripts/calibration/01_calibrate_intrinsics.py --session /path/to/session.json
-```
+1. `00_audit_observation_geometry.py` audits coverage and pose diversity.
+2. `01_diagnose_k1_model.py` measures K1 intrinsic stability on held-out subsets.
+3. `01_filter_k1_observations.py` rejects bad observations independently per camera and pose.
+4. `02_export_k1_selection.py` records the accepted, review, and rejected observations.
+5. `01_calibrate_intrinsics.py` solves filtered `pinhole_k1` intrinsics.
+6. `02_calibrate_extrinsics.py` solves the connected rig relative to `cam-1`.
 
-Output: `intrinsics.json`.
+The generated artifacts live under `analysis/calibration-k1-filtered/`, while the audit, diagnostics, and selection JSON files live directly under `analysis/`. The main files consumed by reconstruction are:
 
-Only ChArUco observations are used. No camera poses or AprilTags are involved.
-
-## 2. Rig extrinsics
-
-```bash
-python scripts/calibration/02_calibrate_extrinsics.py --session /path/to/session.json
-```
-
-Output: `extrinsics-camera-frame.json`.
-
-Only ChArUco observations and the saved intrinsics are used. The matrices are
-`cameraFromReferenceCamera` transforms. AprilTags cannot modify these poses.
-
-## 3. Fixed AprilTag map
-
-```bash
-python scripts/calibration/03_build_tag_map.py \
-  --session /path/to/session.json \
-  --image-set /path/to/tag-map-images.json \
-  --april-tag-family 36H11 \
-  --april-tag-size-m 0.16 \
-  --reference-tag 0
-```
-
-Outputs:
-
-- `apriltag-map.json`
-- `extrinsics.json`
+- `intrinsics.json`
+- `extrinsics-camera-frame.json`
 - `calibration-summary.json`
 
-The saved ChArUco camera geometry is kept fixed. This step estimates tag poses
-and then changes the common coordinate frame from the reference camera to
-AprilTag 0 when it is visible. If Tag 0 is absent, the tag with the strongest
-multicamera/observation support becomes the reference. That rebase does not
-change any camera-to-camera relationship.
+The extrinsic matrices use the `cameraFromReferenceCamera` convention and the summary reports `camera:cam-1` as its coordinate frame.
 
-`tag-map-images.json` uses the same simple manifest shape as the existing
-recalibration workflow. These images may contain only the fixed AprilTags; the
-ChArUco board does not need to be visible:
+## Optional AprilTag map
 
-```json
-{
-  "images": [
-    {"cameraId": "cam01", "imagePath": "/data/tag-map/cam01.jpg"},
-    {"cameraId": "cam02", "imagePath": "/data/tag-map/cam02.jpg"}
-  ]
-}
+`03_build_tag_map.py` is intentionally retained as a manual, optional utility. It is not called by the web interface and is not part of the normal solve. It can later create an AprilTag map without changing the relative ChArUco camera geometry:
+
+```powershell
+& $Python .\scripts\calibration\03_build_tag_map.py `
+  --session $Session `
+  --intrinsics "$Analysis\calibration-k1-filtered\intrinsics.json" `
+  --extrinsics "$Analysis\calibration-k1-filtered\extrinsics-camera-frame.json" `
+  --image-set "C:\path\to\tag-map-images.json" `
+  --output-dir "$Analysis\tag-map"
 ```
 
-Multiple entries for the same `cameraId` are allowed. This is useful when you
-have more than one clean tag-only capture. If `--image-set` is omitted, the
-script falls back to the selected ChArUco session images.
-
-## 4. Independent validation
-
-Use a fresh synchronized capture that was not used to calibrate the cameras or
-build the tag map. The manifest keeps the existing web-app-friendly format:
-
-```json
-{
-  "images": [
-    {"cameraId": "cam01", "imagePath": "/data/validation/cam01.jpg"},
-    {"cameraId": "cam02", "imagePath": "/data/validation/cam02.jpg"}
-  ]
-}
-```
-
-Run:
-
-```bash
-python scripts/calibration/04_validate_calibration.py \
-  --calibration /path/to/analysis/calibration-v2/calibration-summary.json \
-  --image-set /path/to/validation-images.json \
-  --annotations-dir /path/to/validation-annotations
-```
-
-Output: `validation.json`. The validator is read-only: it never updates camera
-or tag poses. Green circles in the optional annotations are detected corners;
-red crosses are projections predicted by the saved calibration.
-
-The default PASS threshold is 1.5 px and is deliberately visible/configurable;
-it is a validation policy, not an optimizer threshold.
-
-## Deliberately absent from v2
-
-- Automatic AprilTag refinement of ChArUco extrinsics.
-- Automatic camera pose changes during validation.
-- COLMAP export.
-- Initial point-cloud creation.
-
-Those can be added as independent stages after the four calibration stages are
-validated on real captures.
-
-## 5. Selective quick recalibration
-
-`05_recalibrate_selected.py` consumes one fresh image from every calibrated
-camera. It robustly recalculates only the repeated `--camera-id` selections,
-validates the fixed tag map with the unselected cameras, and writes a complete
-derived profile under a new output directory. Intrinsics, the tag map, and all
-unselected extrinsics are copied unchanged. The source profile is never edited.
-
-```bash
-python scripts/calibration/05_recalibrate_selected.py \
-  --calibration /path/to/calibration-summary.json \
-  --image-set /path/to/fresh-array-images.json \
-  --camera-id cam-3 --camera-id cam-7 \
-  --session-id calibration-derived-id \
-  --output-dir /path/to/derived/calibration-v2
-```
+Validation and quick/selective/full-array recalibration scripts and API/UI flows were removed. If cameras move, capture a new ChArUco session and solve a new complete profile.
