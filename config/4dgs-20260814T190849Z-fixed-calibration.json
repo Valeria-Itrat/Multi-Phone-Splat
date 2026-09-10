@@ -1,0 +1,24 @@
+{
+  "calibrationSummary": "C:/Users/EXP_Research/Documents/Multi-Phone-Splat/captures/multi-phone-splat/calibration/charuco-20260814T185255304Z/analysis/cam6-recalibrated/calibration-summary-camera-frame.json",
+  "dynamicSession": "C:/Users/EXP_Research/Documents/Multi-Phone-Splat/captures/multi-phone-splat/frames/phase-aligned-90f-20260715-20260814T190849Z",
+  "outputDirectory": "C:/Users/EXP_Research/Documents/Multi-Phone-Splat/captures/multi-phone-splat/dynamic4d/4dgs-phase-aligned-90f-20260715-20260814T190849Z-fixed-calibration",
+  "excludedCameraIds": [],
+  "maximumFrameSpreadMs": 2.0,
+  "staticBaseline": {
+    "frameIndex": 0,
+    "minimumTriangulatedPoints": 500,
+    "colmapPoseMode": "fixed",
+    "validationCameraId": "cam-8",
+    "holdOutValidationCamera": false,
+    "downscale": 4,
+    "seed": 42
+  },
+  "dynamicBaseline": {
+    "repositoryPath": "C:/Users/EXP_Research/repo/4DGaussians",
+    "pythonExecutable": "C:/Users/EXP_Research/repo/4DGaussians/.venv/Scripts/python.exe",
+    "iterations": 15000,
+    "useDynamicMasks": false,
+    "checkpointInterval": 1000,
+    "resumeFromCheckpoint": true
+  }
+}

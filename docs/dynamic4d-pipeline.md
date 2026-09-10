@@ -64,7 +64,7 @@ C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install t
 C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
 C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install C:\Users\EXP_Research\repo\4DGaussians\submodules\simple-knn
 C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install C:\Users\EXP_Research\repo\4DGaussians\submodules\depth-diff-gaussian-rasterization
-C:\Users\EXP_Research\Documents\Multi-Phone-Splat\.venv-calibration\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
+.\.venv-calibration\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
 ```
 
 The CUDA extensions require a CUDA toolkit compatible with the installed

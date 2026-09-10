@@ -23,7 +23,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--calibration-summary", type=Path)
     parser.add_argument("--output-root", type=Path)
     parser.add_argument("--config", type=Path, default=Path("config/human4d-baseline.json"))
-    parser.add_argument("--photometric-profile", type=Path)
     parser.add_argument("--run-id")
     parser.add_argument("--workspace", type=Path, help="Resume an existing Human4D workspace")
     parser.add_argument("--stage", action="append", choices=["prepare", "perception", "triangulate", "body", "gaussians"])
@@ -64,7 +63,6 @@ def main(argv: list[str] | None = None) -> int:
                     workspace,
                     capture_manifest_path=capture_manifest,
                     calibration_summary_path=calibration_summary,
-                    photometric_profile_path=args.photometric_profile.resolve() if args.photometric_profile else None,
                     config=config,
                 )
                 summary = {"frameCount": len(result["frames"]), "cameraCount": len(result["cameras"])}

@@ -288,6 +288,24 @@ select:focus-visible {
 
 .heading-tools { gap: 18px; }
 
+.live-selection-tools {
+  display: grid;
+  justify-items: end;
+  gap: 5px;
+}
+
+.live-selection-tools button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #82909d;
+  font: 9px Consolas, "SFMono-Regular", monospace;
+  letter-spacing: .6px;
+  cursor: pointer;
+}
+
+.live-selection-tools button:hover { color: var(--rice-medium); }
+
 .live-readout {
   gap: 10px;
   color: var(--muted);
@@ -515,21 +533,6 @@ select:focus-visible {
 .calibration-quality-row span,
 .calibration-quality-row code { color: var(--muted); font: inherit; }
 .calibration-quality-row b { overflow: hidden; color: var(--text); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.photometric-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; }
-.photometric-actions .primary-action { grid-column: auto; }
-.photometric-capture-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.photometric-session-strip { display: grid; grid-template-columns: minmax(0, 1.6fr) .6fr .7fr; margin: 0 18px 18px; border: 1px solid #46515c; background: #191e24; }
-.photometric-session-strip > div { min-width: 0; min-height: 60px; display: grid; align-content: center; gap: 6px; padding: 9px 12px; border-right: 1px solid #46515c; }
-.photometric-session-strip > div:last-child { border-right: 0; }
-.photometric-session-strip span { color: var(--quiet); font: 8px Consolas, "SFMono-Regular", monospace; }
-.photometric-session-strip strong { overflow: hidden; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; text-overflow: ellipsis; white-space: nowrap; }
-.photometric-quality-header,
-.photometric-quality-row { min-width: 690px; display: grid; grid-template-columns: 80px 120px 130px 130px 120px; align-items: center; gap: 14px; font: 10px Consolas, "SFMono-Regular", monospace; }
-.photometric-quality-header { position: sticky; z-index: 1; top: -10px; min-height: 38px; border-bottom: 1px solid #596673; background: #222930; color: var(--rice-light); }
-.photometric-quality-row { min-height: 52px; border-bottom: 1px solid #333b45; }
-.photometric-quality-row span,
-.photometric-quality-row code { color: var(--muted); font: inherit; }
-.photometric-quality-row b { font-weight: 500; }
 .recalibration-result { min-height: 250px; display: grid; grid-template-columns: 1fr auto; align-content: center; gap: 14px; }
 .recalibration-result strong { color: var(--rice-light); font: 24px Consolas, "SFMono-Regular", monospace; }
 .recalibration-result b { color: var(--green); font: 11px Consolas, "SFMono-Regular", monospace; }
@@ -684,7 +687,6 @@ select:focus-visible {
 .splat-calibration-bar label { color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
 .splat-calibration-bar > div strong { color: var(--green); font: 12px Consolas, "SFMono-Regular", monospace; }
 .splat-calibration-bar select { width: 100%; min-height: 36px; margin-top: 6px; padding: 0 10px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; }
-.splat-photometric-bar { margin-top: -8px; }
 .splat-calibration-toggle { min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border: 1px solid #46515c; }
 .splat-calibration-toggle input { accent-color: var(--green); }
 .splat-calibration-toggle span { color: var(--text); }

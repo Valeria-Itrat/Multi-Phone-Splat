@@ -32,8 +32,9 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
     extrinsics_document = load_json(extrinsics_path)
     if extrinsics_document.get("poseConvention") != "cameraFromReferenceTag":
         raise ValueError("Calibration extrinsics must use cameraFromReferenceTag")
-    if extrinsics_document.get("coordinateFrame") != "apriltag:0":
-        raise ValueError("Calibration must be rebased to the AprilTag 0 coordinate frame")
+    coordinate_frame = str(extrinsics_document.get("coordinateFrame", ""))
+    if not coordinate_frame.startswith("apriltag:"):
+        raise ValueError("Calibration must be rebased to a mapped AprilTag coordinate frame")
     extrinsics = extrinsics_document["cameras"]
 
     image_paths = sorted(
@@ -92,7 +93,7 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
     metadata = {
         "schemaVersion": 1,
         "calibrationSummary": str(summary_path.resolve()),
-        "coordinateFrame": "apriltag:0",
+        "coordinateFrame": coordinate_frame,
         "poseConvention": "worldToCamera",
         "cameraIds": camera_ids,
         "sourceImages": [str(path.resolve()) for path in image_paths],
@@ -166,7 +167,9 @@ def main() -> int:
         action="store_true",
         help="Render a fixed-camera MP4 alongside the per-frame PLY sequence",
     )
-    parser.add_argument("--preview-fps", type=float, default=15.0)
+    parser.add_argument("--preview-fps", type=float, default=30.0)
+    parser.add_argument("--preview-rotate", type=int, choices=(0, 90, 180, 270), default=90,
+                        help="Clockwise rotation for portrait phone preview frames")
     parser.add_argument(
         "--preview-only",
         action="store_true",
@@ -320,6 +323,8 @@ def main() -> int:
                 processed_height, processed_width = prediction.depth.shape[-2:]
                 with Image.open(image_paths[0]) as source_image:
                     oriented_image = ImageOps.exif_transpose(source_image)
+                    if args.preview_rotate:
+                        oriented_image = oriented_image.rotate(-args.preview_rotate, expand=True)
                     preview_scale = 504.0 / max(oriented_image.size)
                     processed_width = max(2, int(oriented_image.width * preview_scale) // 2 * 2)
                     processed_height = max(2, int(oriented_image.height * preview_scale) // 2 * 2)
@@ -387,6 +392,7 @@ def main() -> int:
             "fps": args.preview_fps,
             "viewMode": "fixed-source-camera",
             "cameraId": selected_camera_ids[0] if selected_camera_ids else "first-camera",
+            "rotationDegreesClockwise": args.preview_rotate,
             "frameCount": len(preview_frames),
             "frames": preview_frames,
         }, indent=2), encoding="utf-8")

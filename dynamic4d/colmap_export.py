@@ -234,13 +234,50 @@ def export_official_4dgs_dataset(
     (sparse / "images.txt").write_text("\n".join(image_lines) + "\n", encoding="ascii")
 
     canonical_frame = int(options.get("frameIndex", 0))
+    for stale_initialization in (root / "initial-points.ply", root / "init_pt_cld.npz"):
+        if stale_initialization.exists():
+            stale_initialization.unlink()
     triangulation = triangulate_fixed_poses(
         colmap_root,
         root,
         canonical_frame,
-        max(20, int(options.get("minimumTriangulatedPoints", 100))),
+        max(100, int(options.get("minimumTriangulatedPoints", 500))),
+        str(options.get("colmapPoseMode", "fixed")),
+        float(options.get("maximumPoseRefinementM", 0.10)),
+        float(options.get("maximumPoseRefinementDeg", 5.0)),
     )
-    shutil.copy2(sparse / "points3D.ply", root / "initial-points.ply")
+
+    refined_by_camera = {}
+    for image_name, matrix in triangulation.get("refinedImagePoses", {}).items():
+        camera_id = Path(image_name).stem.split("_", 1)[-1]
+        refined_by_camera[camera_id] = np.asarray(matrix, np.float64)
+    if refined_by_camera:
+        refined_homogeneous = {}
+        for camera_id, matrix in refined_by_camera.items():
+            homogeneous = np.eye(4, dtype=np.float64)
+            homogeneous[:3, :4] = matrix
+            refined_homogeneous[camera_id] = homogeneous
+        number_to_camera = {number: camera_id for camera_id, number in camera_number.items()}
+        for metadata in (train_meta, test_meta):
+            for frame_index, camera_numbers in enumerate(metadata["cam_id"]):
+                metadata["w2c"][frame_index] = [
+                    refined_homogeneous.get(number_to_camera[number], np.asarray(matrix)).tolist()
+                    for number, matrix in zip(camera_numbers, metadata["w2c"][frame_index])
+                ]
+        write_json(root / "train_meta.json", train_meta)
+        write_json(root / "test_meta.json", test_meta)
+        updated_image_lines = image_lines[:3]
+        for line_index in range(3, len(image_lines), 2):
+            fields = image_lines[line_index].split()
+            name = fields[9]
+            camera_id = Path(name).stem.split("_", 1)[-1]
+            matrix = refined_by_camera.get(camera_id)
+            if matrix is not None:
+                qvec = _colmap_qvec(matrix[:3, :3])
+                tvec = matrix[:3, 3]
+                fields[1:8] = [*(f"{value:.12g}" for value in qvec), *(f"{value:.12g}" for value in tvec)]
+            updated_image_lines.extend([" ".join(fields), ""])
+        (sparse / "images.txt").write_text("\n".join(updated_image_lines) + "\n", encoding="ascii")
 
     rotation_errors = {
         camera_id: float(np.linalg.norm(camera.world_to_camera[:3, :3].T @ camera.world_to_camera[:3, :3] - np.eye(3)))
@@ -248,10 +285,10 @@ def export_official_4dgs_dataset(
     }
     report = {
         "schemaVersion": 2,
-        "status": "complete",
+        "status": "ready" if triangulation["quality"]["trainingRecommended"] else "rejected",
         "backend": "hustvl/4DGaussians",
         "mode": "official-4dgs-colmap-export",
-        "coordinateFrame": "apriltag:0",
+        "coordinateFrame": dataset.get("coordinateFrame", "apriltag:unknown"),
         "poseConvention": "worldToCamera/COLMAP",
         "datasetRoot": str(root.resolve()),
         "colmapRoot": str(colmap_root.resolve()),
@@ -279,8 +316,15 @@ def export_official_4dgs_dataset(
         "canonicalFrameIndex": canonical_frame,
         "initializationBackend": triangulation["backend"],
         "initialPointCount": triangulation["pointCount"],
+        "initialPointCloudAccepted": bool(triangulation["quality"]["trainingRecommended"]),
         "triangulation": triangulation,
         "maximumRotationOrthonormalityError": max(rotation_errors.values()),
     }
     write_json(output_dir / "official-dataset-report.json", report)
+    if not report["initialPointCloudAccepted"]:
+        raise RuntimeError(
+            "Filtered COLMAP geometry did not pass every initialization quality check; "
+            "initial-points.ply was not accepted. Review official-dataset-report.json."
+        )
+    shutil.copy2(sparse / "points3D.ply", root / "initial-points.ply")
     return report

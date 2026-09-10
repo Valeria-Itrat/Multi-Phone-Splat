@@ -23,7 +23,7 @@ Dashboard version 0.2 adds session-based ChArUco acquisition to **Devices > Cali
 - 0.050 m marker length
 - OpenCV dictionary `DICT_4X4_50`
 
-Start a session after selecting the participating phones and reference camera. Session creation performs CameraScope preflight and clock synchronization while the live previews remain active. Each **Capture synchronized pose** action pauses the preview pipeline, phase-aligns the selected phones, schedules one JPEG per phone, restores the previews, and appends its local capture report to `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls every recorded pose over ADB as one batch. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+Choose the participating phones, reference camera, pose count, and time between poses. Session creation performs CameraScope preflight, applies color once, pauses H.264 preview, arms the synchronized YUV/JPEG pipeline, refreshes clock synchronization, aligns sensor phase once, and sends one complete scheduled sequence to every phone. Each phone captures pose `i` locally at `T + i × interval`; no PC command is sent between poses. The batch report is expanded into independent pose records under `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls the batch over ADB and restores previews once; cancelling also restores them. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
 
 ## Geometric Calibration
 
@@ -48,7 +48,7 @@ Recalibration results are pose candidates and do not alter reconstruction geomet
 
 In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric capture. Calibration acquisition sessions are excluded. **Frame Scope** chooses every synchronized instant in that session or one specific `frame-*` folder. **Capture + Transfer 1 Frame** creates a new synchronized one-frame input session without starting DA3; after transfer, select that session and compute it.
 
-The DA3 demo lets the operator select any subset of at least two available cameras. **My Tag 0 Calibration** scales the selected cameras' intrinsics to the image resolution, removes OpenCV lens distortion, and calls DA3 with metric world-to-camera extrinsics in the AprilTag `0` frame. **DA3 Estimated Poses** sends only the selected source images and enables DA3 ray-pose estimation, which is useful for comparing the reconstruction without custom extrinsics. The simplified runner exports only `gs_ply/0000.ply` plus a small input metadata JSON—no GLB, depth visualization, video, or ColorChecker correction.
+The DA3 demo lets the operator select any subset of at least two available cameras. **My Tag 0 Calibration** scales the selected cameras' intrinsics to the image resolution, removes OpenCV lens distortion, and calls DA3 with metric world-to-camera extrinsics in the AprilTag `0` frame. **DA3 Estimated Poses** sends only the selected source images and enables DA3 ray-pose estimation, which is useful for comparing the reconstruction without custom extrinsics. The simplified runner exports only `gs_ply/0000.ply` plus a small input metadata JSON—no GLB, depth visualization, or video.
 
 Sequence generation uses one persistent Python process and one DA3 model instance for all frames. Completed `gs_ply/0000.ply` frames are skipped when a stopped run is resumed. A selected camera missing from an individual frame produces a warning and that frame continues with the remaining selected cameras when at least two are available.
 
@@ -100,7 +100,7 @@ Then run `npm start`, open `http://127.0.0.1:4173`, and select the generated pse
 
 ## Components
 
-- CameraScope: `C:\Users\EXP_Research\Documents\GitHub\CameraScope`
+- CameraScope: `C:\Users\EXP_Research\OneDrive - Rice University\Documents\GitHub\CameraScope`
 - CameraScope CLI: `scripts\camerascope_cli.py`
 - Depth-Anything-3: `C:\Users\EXP_Research\repo\Depth-Anything-3`
 - Configurable phone inventory: `config\phone-inventory.json`

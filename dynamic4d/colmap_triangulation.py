@@ -5,13 +5,83 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
 
 
 def _percentile(values: list[float], percentile: float) -> float | None:
     return float(np.percentile(values, percentile)) if values else None
 
 
+def _robust_upper(values: np.ndarray, deviations: float) -> float:
+    median = float(np.median(values))
+    mad = float(np.median(np.abs(values - median)))
+    return median + deviations * max(1.4826 * mad, 1e-9)
+
+
+def _filter_point_ids(
+    reconstruction: Any,
+    point_ids: list[int],
+    minimum_track_length: int = 3,
+    maximum_point_error_px: float = 4.0,
+) -> tuple[list[int], dict[str, Any]]:
+    """Keep only strongly observed points in the robust spatial scene core."""
+    track_ids = []
+    rejected_track = rejected_error = 0
+    for point_id in point_ids:
+        point = reconstruction.point3D(point_id)
+        if len(point.track.elements) < minimum_track_length:
+            rejected_track += 1
+            continue
+        if not np.isfinite(point.error) or float(point.error) > maximum_point_error_px:
+            rejected_error += 1
+            continue
+        track_ids.append(point_id)
+
+    rejected_spatial = 0
+    radial_cutoff = neighbor_cutoff = None
+    kept = track_ids
+    if len(track_ids) >= 10:
+        xyz = np.asarray([reconstruction.point3D(point_id).xyz for point_id in track_ids], np.float64)
+        center = np.median(xyz, axis=0)
+        radial = np.linalg.norm(xyz - center, axis=1)
+        radial_cutoff = _robust_upper(radial, 6.0)
+        neighbors = min(8, len(xyz) - 1)
+        distances, _indices = cKDTree(xyz).query(xyz, k=neighbors + 1)
+        local_distance = np.median(distances[:, 1:], axis=1)
+        neighbor_cutoff = _robust_upper(local_distance, 4.0)
+        mask = (radial <= radial_cutoff) & (local_distance <= neighbor_cutoff)
+        kept = [point_id for point_id, accepted in zip(track_ids, mask) if accepted]
+        rejected_spatial = int(np.count_nonzero(~mask))
+
+    return kept, {
+        "rawPointCount": len(point_ids),
+        "filteredPointCount": len(kept),
+        "retentionRatio": len(kept) / len(point_ids) if point_ids else 0.0,
+        "minimumTrackLength": minimum_track_length,
+        "maximumPointErrorPx": maximum_point_error_px,
+        "rejectedShortTrackCount": rejected_track,
+        "rejectedHighErrorCount": rejected_error,
+        "rejectedSpatialOutlierCount": rejected_spatial,
+        "radialDistanceCutoffM": radial_cutoff,
+        "neighborDistanceCutoffM": neighbor_cutoff,
+    }
+
+
+def _write_filtered_ply(path: Path, reconstruction: Any, point_ids: list[int]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = ["ply", "format ascii 1.0", f"element vertex {len(point_ids)}", "property float x", "property float y", "property float z", "property uchar red", "property uchar green", "property uchar blue", "end_header"]
+    for point_id in point_ids:
+        point = reconstruction.point3D(point_id)
+        xyz = np.asarray(point.xyz, np.float64)
+        rgb = np.asarray(point.color, np.uint8)
+        lines.append(f"{xyz[0]:.12g} {xyz[1]:.12g} {xyz[2]:.12g} {int(rgb[0])} {int(rgb[1])} {int(rgb[2])}")
+    path.write_text("\n".join(lines) + "\n", encoding="ascii")
+
+
 def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[str, Any]:
+    minimum_camera_points = max(20, minimum_points // max(1, len(metrics.get("perCamera", [])) * 2))
+    weakest_camera = min((camera["pointCount"] for camera in metrics.get("perCamera", [])), default=0)
     checks = [
         {"id": "point-count", "label": "Triangulated point count", "value": metrics["pointCount"], "threshold": minimum_points,
          "status": "pass" if metrics["pointCount"] >= minimum_points else "fail"},
@@ -30,6 +100,8 @@ def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[st
         {"id": "camera-connectivity", "label": "Strong camera graph", "value": metrics["minimumStrongPairDegree"], "threshold": 2,
          "status": "pass" if metrics["cameraGraphConnected"] and metrics["minimumStrongPairDegree"] >= 2 else
                    "warn" if metrics["cameraGraphConnected"] and metrics["minimumStrongPairDegree"] >= 1 else "fail", "unit": "links"},
+        {"id": "camera-coverage", "label": "Points in weakest camera", "value": weakest_camera, "threshold": minimum_camera_points,
+         "status": "pass" if weakest_camera >= minimum_camera_points else "fail", "unit": "points"},
     ]
     status = "rejected" if any(check["status"] == "fail" for check in checks) else "warning" if any(check["status"] == "warn" for check in checks) else "ready"
     return {
@@ -191,6 +263,9 @@ def triangulate_fixed_poses(
     dataset_root: Path,
     frame_index: int,
     minimum_points: int = 100,
+    pose_mode: str = "fixed",
+    maximum_position_delta_m: float = 0.10,
+    maximum_rotation_delta_deg: float = 5.0,
 ) -> dict[str, Any]:
     try:
         import pycolmap
@@ -206,7 +281,10 @@ def triangulate_fixed_poses(
     if len(image_names) < 2:
         raise ValueError(f"Frame {frame_index} has fewer than two calibrated COLMAP views")
 
-    workspace = colmap_root / "fixed-pose-triangulation"
+    refine_poses = pose_mode == "refine"
+    if pose_mode not in {"fixed", "refine"}:
+        raise ValueError(f"Unsupported COLMAP pose mode: {pose_mode}")
+    workspace = colmap_root / ("refined-pose-triangulation" if refine_poses else "fixed-pose-triangulation")
     if workspace.exists():
         shutil.rmtree(workspace)
     seed_sparse = workspace / "seed"
@@ -265,7 +343,7 @@ def triangulate_fixed_poses(
     )
 
     pipeline = pycolmap.IncrementalPipelineOptions()
-    pipeline.fix_existing_frames = True
+    pipeline.fix_existing_frames = not refine_poses
     pipeline.ba_refine_focal_length = False
     pipeline.ba_refine_principal_point = False
     pipeline.ba_refine_extra_params = False
@@ -277,37 +355,71 @@ def triangulate_fixed_poses(
         options=pipeline,
         refine_intrinsics=False,
     )
-    pose_drift = max(
-        float(np.max(np.abs(original_poses[image_id] - image.cam_from_world().matrix())))
-        for image_id, image in triangulated.images.items()
+    pose_changes = []
+    refined_poses = {}
+    matrix_drift = 0.0
+    for image_id, image in triangulated.images.items():
+        original = np.asarray(original_poses[image_id], np.float64)
+        refined = np.asarray(image.cam_from_world().matrix(), np.float64)
+        matrix_drift = max(matrix_drift, float(np.max(np.abs(original - refined))))
+        original_center = -(original[:3, :3].T @ original[:3, 3])
+        refined_center = -(refined[:3, :3].T @ refined[:3, 3])
+        position_delta = float(np.linalg.norm(refined_center - original_center))
+        rotation_delta = float(np.degrees(Rotation.from_matrix(refined[:3, :3] @ original[:3, :3].T).magnitude()))
+        pose_changes.append({"imageName": image.name, "positionDeltaM": position_delta, "rotationDeltaDeg": rotation_delta})
+        refined_poses[image.name] = refined.tolist()
+    if not refine_poses and matrix_drift > 1e-8:
+        raise RuntimeError(f"Fixed COLMAP camera poses changed during triangulation ({matrix_drift:.3g})")
+    maximum_position_delta = max((row["positionDeltaM"] for row in pose_changes), default=0.0)
+    maximum_rotation_delta = max((row["rotationDeltaDeg"] for row in pose_changes), default=0.0)
+    refinement_accepted = (
+        not refine_poses or
+        (maximum_position_delta <= maximum_position_delta_m and maximum_rotation_delta <= maximum_rotation_delta_deg)
     )
-    if pose_drift > 1e-8:
-        raise RuntimeError(f"Fixed COLMAP camera poses changed during triangulation ({pose_drift:.3g})")
 
-    point_ids = sorted(triangulated.point3D_ids())
-    if len(point_ids) < minimum_points:
-        raise RuntimeError(
-            f"Fixed-pose COLMAP triangulation produced {len(point_ids)} points; "
-            f"at least {minimum_points} are required. Try a sharper or higher-resolution initialization frame."
-        )
+    raw_point_ids = sorted(triangulated.point3D_ids())
+    point_ids, filtering = _filter_point_ids(triangulated, raw_point_ids)
     xyz = np.asarray([triangulated.point3D(point_id).xyz for point_id in point_ids], np.float32)
     rgb = np.asarray([triangulated.point3D(point_id).color for point_id in point_ids], np.float32) / 255.0
-    np.savez_compressed(dataset_root / "init_pt_cld.npz", data=np.concatenate([xyz, rgb], axis=1))
-    triangulated.export_PLY(source_sparse / "points3D.ply")
+    _write_filtered_ply(source_sparse / "points3D.ply", triangulated, point_ids)
     text_model = workspace / "model-text"
     text_model.mkdir(parents=True, exist_ok=True)
     triangulated.write_text(text_model)
     shutil.copy2(text_model / "points3D.txt", source_sparse / "points3D.txt")
     metrics = _reconstruction_metrics(triangulated, point_ids, minimum_points)
+    if not refinement_accepted:
+        metrics["quality"]["checks"].append({
+            "id": "pose-refinement-drift", "label": "Maximum calibrated-pose refinement",
+            "value": max(maximum_position_delta / maximum_position_delta_m, maximum_rotation_delta / maximum_rotation_delta_deg),
+            "threshold": 1.0, "status": "fail", "unit": "limit ratio",
+        })
+        metrics["quality"].update({
+            "status": "rejected", "trainingRecommended": False,
+            "summary": "COLMAP moved at least one calibrated camera beyond the allowed pose limits.",
+        })
+    if metrics["quality"]["trainingRecommended"]:
+        np.savez_compressed(dataset_root / "init_pt_cld.npz", data=np.concatenate([xyz, rgb], axis=1))
     return {
-        "backend": "pycolmap/fixed-pose-triangulation",
+        "backend": "pycolmap/refined-pose-triangulation" if refine_poses else "pycolmap/fixed-pose-triangulation",
         "frameIndex": frame_index,
         "imageCount": len(image_names),
         "pointCount": len(point_ids),
+        "rawPointCount": len(raw_point_ids),
+        "filtering": filtering,
         "meanReprojectionErrorPx": float(triangulated.compute_mean_reprojection_error()),
         "meanTrackLength": float(triangulated.compute_mean_track_length()),
         **metrics,
-        "maximumPoseDrift": pose_drift,
+        "poseMode": pose_mode,
+        "poseRefinement": {
+            "accepted": refinement_accepted,
+            "maximumPositionDeltaM": maximum_position_delta,
+            "maximumRotationDeltaDeg": maximum_rotation_delta,
+            "positionLimitM": maximum_position_delta_m,
+            "rotationLimitDeg": maximum_rotation_delta_deg,
+            "cameras": pose_changes,
+        },
+        "refinedImagePoses": refined_poses if refine_poses else {},
+        "maximumPoseDrift": matrix_drift,
         "database": str(database_path.resolve()),
         "model": str((workspace / "model").resolve()),
     }

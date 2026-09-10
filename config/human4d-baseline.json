@@ -12,7 +12,6 @@
   },
   "prepare": {
     "jpegQuality": 95,
-    "applyPhotometricProfile": true,
     "cameraRotations": "fromCalibration",
     "worldUpAxis": "-y"
   },

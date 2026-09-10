@@ -63,6 +63,7 @@ def prepare_full_scene_dataset(
             "missingCameraIds": sorted(set(session.camera_ids) - present),
             "views": views,
         })
+    calibration_summary = json.loads(calibration_path.read_text(encoding="utf-8-sig"))
     result = {
         "schemaVersion": 1,
         "status": "complete",
@@ -70,7 +71,7 @@ def prepare_full_scene_dataset(
         "inputSignature": signature,
         "dynamicSession": str(session.root),
         "calibrationSummary": str(calibration_path.resolve()),
-        "coordinateFrame": "apriltag:0",
+        "coordinateFrame": calibration_summary.get("coordinateFrame", "apriltag:0"),
         "poseConvention": "worldToCamera/OpenCV",
         "cameraIds": list(session.camera_ids),
         "frameCount": len(records),

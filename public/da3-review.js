@@ -127,14 +127,14 @@
 
     seekVideo(index){
       if(!this.data.previewVideoUrl)return;
-      const fps=Math.max(1,Number(this.data.previewFps)||15);
+      const fps=Math.max(1,Number(this.data.previewFps)||30);
       const target=Math.max(0,Math.min(Number(index)||0,this.data.frames.length-1));
       this.video.currentTime=target/fps;
     }
 
     updateVideoTimeline(){
       if(!this.playing||!this.data.previewVideoUrl)return;
-      const fps=Math.max(1,Number(this.data.previewFps)||15);
+      const fps=Math.max(1,Number(this.data.previewFps)||30);
       this.index=Math.max(0,Math.min(Math.floor(this.video.currentTime*fps+0.001),this.data.frames.length-1));
       const frame=this.data.frames[this.index];
       document.querySelector('#da3ReviewTimeline').value=this.index;
@@ -153,8 +153,7 @@
       this.video.style.display='block';
       this.applyColorAdjustments();
       this.seekVideo(this.index);
-      const requested=Math.max(1,Number(document.querySelector('#da3ReviewRate').value)||15);
-      this.video.playbackRate=requested/Math.max(1,Number(this.data.previewFps)||15);
+      this.video.playbackRate=Math.max(.1,Math.min(4,Number(document.querySelector('#da3ReviewRate').value)||1));
       try{await this.video.play();this.updateVideoTimeline();}
       catch(error){this.pause(false);document.querySelector('#da3ReviewStatus').textContent=`VIDEO PLAYBACK FAILED: ${error.message}`;}
     }
@@ -165,7 +164,8 @@
         const started=performance.now();
         await this.show(this.index+1);
         if(!this.playing||serial!==this.playSerial)break;
-        const interval=1000/Math.max(1,Number(document.querySelector('#da3ReviewRate').value)||4);
+        const speed=Math.max(.1,Number(document.querySelector('#da3ReviewRate').value)||1);
+        const interval=1000/(Math.max(1,this.sourceFps)*speed);
         const delay=Math.max(0,interval-(performance.now()-started));
         if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
       }

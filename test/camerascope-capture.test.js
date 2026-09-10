@@ -8,11 +8,9 @@ const {
   CameraScopeCaptureService,
   analyseCaptureReport,
   buildCaptureSequenceArgs,
-  buildPhotometricJpegArgs,
   buildPhaseAlignArgs,
   buildSyncArgs,
   parseCliJson,
-  photometricFrameFromCli,
   selectedPhones,
   stableCameraId,
   transferFileName,
@@ -80,6 +78,18 @@ test('capture-sequence can reuse an explicit phase-alignment anchor', () => {
   assert.equal(args[args.indexOf('--target-leader-ns') + 1], String(targetLeaderNs));
 });
 
+test('ChArUco batch schedules all poses locally with one requested interval', () => {
+  const args = buildCaptureSequenceArgs('cli.py', phones, {
+    frameCount: 24, jpegQuality: 90, sessionPrefix: 'charuco-batch',
+    alignBeforeCapture: false, skipCapturePreparation: true, captureIntervalMs: 2500
+  });
+  assert.equal(args[args.indexOf('--frame-count') + 1], '24');
+  assert.equal(args[args.indexOf('--interval-ms') + 1], '2500');
+  assert.ok(args.includes('--skip-prepare'));
+  assert.equal(args.includes('--align-first'), false);
+  assert.ok(Number(args[args.indexOf('--completion-timeout') + 1]) >= 98);
+});
+
 test('sync-many includes every selected phone and one worker per phone', () => {
   const args = buildSyncArgs('cli.py', phones, { syncSamples: 30 });
   assert.equal(args[args.indexOf('--count') + 1], '30');
@@ -94,7 +104,7 @@ test('phase-align command includes every selected phone', () => {
   assert.ok(args.includes('--anchor-delay-ms'));
 });
 
-test('calibration session setup keeps previews active and only refreshes clock sync', async () => {
+test('calibration session setup applies color once and arms a persistent capture pipeline', async () => {
   const lifecycle = [];
   const service = new CameraScopeCaptureService({
     root: process.cwd(),
@@ -104,11 +114,12 @@ test('calibration session setup keeps previews active and only refreshes clock s
     stage: () => {}
   });
   service.preflight = async () => lifecycle.push('preflight');
+  service.applyColorSettings = async () => lifecycle.push('color');
   service.sync = async () => { lifecycle.push('sync'); return { results: [] }; };
   service.prepareCapturePipeline = async () => lifecycle.push('prepare');
   service.phaseAlign = async () => lifecycle.push('align');
   await service.run('calibration-arm');
-  assert.deepEqual(lifecycle, ['preflight', 'sync']);
+  assert.deepEqual(lifecycle, ['preflight', 'color', 'prepare', 'sync']);
 });
 
 test('preflight retries a transient CameraScope state timeout', async () => {
@@ -138,7 +149,7 @@ test('preflight retries a transient CameraScope state timeout', async () => {
   assert.ok(logs.some(message => message.includes('retrying preflight')));
 });
 
-test('each calibration pose pauses preview, aligns, captures, and restores preview', async () => {
+test('each calibration pose reuses the armed pipeline and only aligns and captures', async () => {
   const lifecycle = [];
   const service = new CameraScopeCaptureService({
     root: process.cwd(),
@@ -158,38 +169,7 @@ test('each calibration pose pauses preview, aligns, captures, and restores previ
   };
   service.restorePreviewPipeline = async (_config, _phones, force) => lifecycle.push(`restore:${force}`);
   await service.run('calibration');
-  assert.deepEqual(lifecycle, ['prepare', 'align', 'capture:false:true:true:605389597836600', 'restore:true']);
-});
-
-test('ColorChecker samples use live still JPEGs without restarting previews', async () => {
-  const lifecycle = [];
-  const service = new CameraScopeCaptureService({
-    root: process.cwd(),
-    getConfig: () => ({ phones, frameCount: 1, restorePreviewAfterCapture: true }),
-    log: () => {},
-    update: () => {},
-    stage: () => {}
-  });
-  service.prepareCapturePipeline = async () => lifecycle.push('prepare');
-  service.capturePhotometricJpegs = async () => {
-    lifecycle.push('live-jpeg');
-    return { metrics: {} };
-  };
-  service.restorePreviewPipeline = async () => lifecycle.push('restore');
-  await service.run('photometric');
-  assert.deepEqual(lifecycle, ['live-jpeg']);
-});
-
-test('ColorChecker live JPEG command preserves the configured Camera2 session', () => {
-  const args = buildPhotometricJpegArgs('cli.py', phones[0], { sessionPrefix: 'checker-001' });
-  assert.ok(args.includes('jpg'));
-  assert.ok(args.includes('--skip-setup'));
-  assert.equal(args.includes('set'), false);
-  assert.equal(args.includes('--stream'), false);
-  const frame = photometricFrameFromCli('JPG: ack=3.0ms done=92.0ms app=88ms bytes=456789 file=checker-001-cam-1.jpg', 1234);
-  assert.equal(frame.fileName, 'checker-001-cam-1.jpg');
-  assert.equal(frame.sizeBytes, 456789);
-  assert.equal(frame.event, 'sequenceFrameSaved');
+  assert.deepEqual(lifecycle, ['align', 'capture:false:true:true:605389597836600']);
 });
 
 test('fast calibration capture supports one frame and a short scheduling delay', () => {

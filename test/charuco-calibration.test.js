@@ -97,3 +97,18 @@ test('completed sessions can add poses and transfer only the incremental capture
   assert.equal(solved.needsResolve, false);
   assert.equal(solved.solvedPoseCount, 2);
 });
+
+test('cancelled sessions with saved poses can be reopened', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'charuco-resume-cancelled-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const created = createSession(root, 'captures', DEFAULT_CHARUCO, phones);
+  markSessionArmed(root, 'captures');
+  recordPose(root, 'captures', { status: 'saved_on_phones', imageCount: 2, frameSessionId: 'pose-001' });
+  cancelSession(root, 'captures');
+
+  const reopened = resumeSession(root, 'captures', created.id, phones);
+  assert.equal(reopened.status, 'arming');
+  assert.equal(reopened.poses.length, 1);
+  assert.equal(reopened.reopenHistory[0].previousStatus, 'cancelled');
+});

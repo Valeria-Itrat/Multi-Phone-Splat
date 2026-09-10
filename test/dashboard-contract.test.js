@@ -13,7 +13,6 @@ const processLog = fs.readFileSync(path.join(root, 'public', 'process-log.html')
 const participantPreview = fs.readFileSync(path.join(root, 'public', 'participant-preview.html'), 'utf8');
 const workflow = fs.readFileSync(path.join(root, 'scripts', 'multi_phone_splat_workflow.ps1'), 'utf8');
 const da3Runner = fs.readFileSync(path.join(root, 'scripts', 'run_da3_sequential.py'), 'utf8');
-const photometricCalibrator = fs.readFileSync(path.join(root, 'scripts', 'photometric_calibrate.py'), 'utf8');
 const backend = fs.readFileSync(path.join(root, 'lib', 'camerascope-capture.js'), 'utf8');
 const server = fs.readFileSync(path.join(root, 'server.js'), 'utf8');
 const colmapExporter = fs.readFileSync(path.join(root, 'dynamic4d', 'colmap_export.py'), 'utf8');
@@ -55,7 +54,7 @@ test('dashboard exposes three primary areas and three device workflow tabs', () 
   assert.match(html, /02 SYNCHRONIZATION/);
   assert.match(html, /03 CAPTURE AND TRANSFER/);
   assert.doesNotMatch(html, /data-calibration-tab="timing"/);
-  for (const tab of ['charuco', 'results', 'recalibrate']) assert.match(html, new RegExp(`data-calibration-tab="${tab}"`));
+  for (const tab of ['charuco', 'results', 'quick-recalibration', 'validate']) assert.match(html, new RegExp(`data-calibration-tab="${tab}"`));
   for (const tab of ['splatGen', 'pseudo4dGen', 'splatReview']) assert.match(html, new RegExp(`data-splat-tab="${tab}"`));
   assert.match(app, /organizeWorkflowLayout/);
   assert.match(app, /synchronizationPanelHost/);
@@ -75,7 +74,9 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.18/);
+  assert.match(html, /app\.js\?v=0\.2\.36/);
+  assert.match(html, /id="deselectAllPhonesBtn"/);
+  assert.match(app, /function deselectAllPhones\(\)/);
 });
 
 test('capture settings expose a disposable configuration review grid', () => {
@@ -115,42 +116,44 @@ test('calibration view exposes synchronized automatic ChArUco acquisition', () =
   assert.match(backend, /calibration-transfer/);
   assert.match(server, /resumeCharucoCaptureSession/);
   assert.match(server, /pendingPoses/);
+  assert.match(html, /id="charucoBatchPoseCount"/);
+  assert.match(server, /captureCharucoBatch/);
+  assert.match(server, /restorePreviewRoutes/);
+  assert.match(app, /disconnectGraceMs = 10000/);
+  assert.match(app, /RECONNECTING/);
 });
 
-test('calibration view solves transferred sessions and exposes quick camera recalibration', () => {
-  for (const id of ['calibrationSessionSelect', 'aprilTagFamily', 'aprilTagSizeM', 'calibrationWorldOrigin', 'runCalibrationBtn', 'calibrationCameraQuality', 'recalibrationSessionSelect', 'recalibrationCameraSelect', 'runRecalibrationBtn', 'recalibrationResultSelect', 'promoteRecalibrationBtn', 'recalibrationOutput', 'runFullArrayRecalibrationBtn', 'fullArrayResultSelect', 'promoteFullArrayRecalibrationBtn', 'fullArrayRecalibrationOutput']) {
+test('preview routing stops Camera2 before atomically rebuilding the streamed session', () => {
+  assert.match(server, /async function restartPhonePreviewThroughUsb/);
+  assert.match(server, /\{ cmd:'set', capture:false \}/);
+  assert.match(server, /udpHost:config\.pcIp, udpVideoPort:route\.videoPort, udpMetadataPort:route\.metadataPort/);
+  assert.match(server, /streamEnabled:true, rawEnabled:false, capture:true/);
+  assert.match(server, /await restartPhonePreviewThroughUsb\(phone, route, cameraId\)/);
+});
+
+test('calibration view runs the staged solver and validates a fresh array capture', () => {
+  for (const id of ['calibrationSessionSelect', 'aprilTagFamily', 'aprilTagSizeM', 'calibrationWorldOrigin', 'runCalibrationBtn', 'calibrationCameraQuality', 'validationSessionSelect', 'validationPassRmsPx', 'validateCalibrationBtn', 'validationCameraQuality']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
-  assert.match(html, /data-calibration-tab="recalibrate"/);
+  assert.match(html, /data-calibration-tab="validate"/);
   assert.match(app, /\/api\/calibration\/pipeline/);
   assert.match(app, /\/api\/calibration\/solve/);
-  assert.match(app, /\/api\/calibration\/recalibrate/);
-  assert.match(app, /\/api\/calibration\/recalibrate\/promote/);
-  assert.match(server, /charuco_calibrate\.py/);
-  assert.match(server, /'--mode', 'solve'/);
-  assert.match(server, /'--mode', 'recalibrate'/);
-  assert.match(server, /'--mode', 'recalibrate-array'/);
+  assert.match(app, /\/api\/calibration\/validate/);
+  assert.match(server, /01_calibrate_intrinsics\.py/);
+  assert.match(server, /02_calibrate_extrinsics\.py/);
+  assert.match(server, /03_build_tag_map\.py/);
+  assert.match(server, /04_validate_calibration\.py/);
   assert.match(server, /'--image-set'/);
-  assert.match(server, /quick-array-/);
-  assert.match(app, /rejectedIntrinsicViews/);
-  assert.match(app, /rejectedBoardPoses/);
   assert.match(app, /aprilTagsReady/);
   assert.match(app, /INTRINSIC VIEWS/);
   assert.match(app, /EXTRINSIC POSES/);
   assert.match(app, /RE-SOLVE FOR METRICS/);
-  assert.match(html, /CAPTURE ARRAY \+ RECALIBRATE/);
-  assert.match(html, /USE POSE FOR SPLATS/);
-  assert.match(app, /readyStationaryCameraCount/);
-  assert.match(app, /ACTIVE FOR SPLATS/);
-  assert.match(server, /promoteQuickRecalibration/);
-  assert.match(server, /promoteFullArrayRecalibration/);
-  assert.match(server, /full-array-derived-profile/);
-  assert.match(html, /CREATE NEW POSE PROFILE/);
-  assert.match(server, /Only a READY recalibration result/);
-  assert.match(server, /poseUpdateHistory/);
-  assert.match(server, /extrinsics-before-/);
+  assert.match(html, /CAPTURE \+ VALIDATE CALIBRATION/);
+  assert.match(html, /NONE \/ READ-ONLY/);
+  assert.match(server, /pass-rms-px/);
+  assert.match(server, /validation-captures/);
   assert.match(html, /id="aprilTagSizeM"[^>]*value="0\.17"/);
-  assert.match(html, /id="calibrationWorldOrigin"[^>]*value="APRILTAG 0"/);
+  assert.match(html, /id="calibrationWorldOrigin"[^>]*value="AUTO \/ TAG 0 PREFERRED"/);
 });
 
 test('operator actions follow preparation, acquisition, and reconstruction order', () => {
@@ -209,6 +212,20 @@ test('DA3 generation selects cameras and supports calibrated or estimated poses'
   assert.match(da3Runner, /--camera-ids/);
 });
 
+test('quick recalibration creates an immutable profile for selected cameras', () => {
+  for (const id of ['selectiveRecalibrationSession', 'selectiveRecalibrationCameras', 'runSelectiveRecalibrationBtn', 'selectiveRecalibrationResults']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
+  assert.match(app, /\/api\/calibration\/recalibrate-selected/);
+  assert.match(server, /05_recalibrate_selected\.py/);
+  assert.match(app, /\/api\/calibration\/rebuild-tag-map/);
+  assert.match(server, /tag-map-rebuild/);
+  assert.match(server, /selectedCameraIds/);
+  assert.match(server, /derivedSessionId/);
+  assert.match(html, /CAPTURE ALL \+ CREATE DERIVED PROFILE/);
+  assert.match(html, /all other poses and every intrinsic are copied/i);
+});
+
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {
   assert.match(html, /splat-viewer\.js\?v=0\.2\.6/);
   assert.match(html, /type="importmap"/);
@@ -239,28 +256,11 @@ test('splat review renders native Gaussian PLY outputs without converting the da
   assert.match(splatViewer, /setSplatScale\(density\)/);
 });
 
-test('ColorChecker profiles remain available independently from DA3 reconstruction', () => {
-  for (const id of ['photometricSessionSelect', 'photometricIntervalSec', 'startPhotometricCaptureBtn', 'resumePhotometricCaptureBtn', 'togglePhotometricCaptureBtn', 'finishPhotometricCaptureBtn', 'runPhotometricBtn', 'photometricCameraQuality', 'splatPhotometricProfile', 'usePhotometricProfile']) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
-  assert.match(app, /\/api\/photometric\/capture\/start/);
-  assert.match(app, /\/api\/photometric\/capture\/finish/);
-  assert.match(app, /\/api\/photometric\/capture\/resume/);
-  assert.match(app, /\/api\/photometric\/solve/);
-  assert.match(app, /photometricProfileId/);
-  assert.match(server, /runPhotometricSolve/);
-  assert.match(server, /photometricProfileById/);
-  assert.match(server, /frameCount: 1, alignBeforeCapture: false/);
-  assert.match(server, /schedulePhotometricAutoCapture/);
-  assert.match(server, /pendingSamples/);
-  assert.match(server, /captureService\.run\('photometric-transfer'/);
-  assert.doesNotMatch(backend, /-PhotometricProfile/);
-  assert.doesNotMatch(workflow, /--photometric-profile/);
-  assert.match(photometricCalibrator, /cv2\.mcc\.MCC24/);
-  assert.match(photometricCalibrator, /mcc24-srgb-channel-affine/);
-  assert.doesNotMatch(da3Runner, /apply_photometric_profile/);
-  assert.doesNotMatch(da3Runner, /gs_video/);
-  assert.match(da3Runner, /export_to_gs_ply\(prediction/);
+test('ColorChecker workflow is not exposed by the dashboard', () => {
+  assert.doesNotMatch(html, /COLORCHECKER|data-calibration-panel="photometric"/i);
+  assert.doesNotMatch(app, /\/api\/photometric|photometricProfileId/i);
+  assert.doesNotMatch(server, /\/api\/photometric|runPhotometricSolve|photometricProfileById/i);
+  assert.doesNotMatch(backend, /ColorChecker|photometric/i);
 });
 
 test('DA3 review uses an independent smooth temporal free-view player', () => {
@@ -350,7 +350,8 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(colmapExporter, /worldToCamera\/COLMAP/);
   assert.match(colmapExporter, /triangulate_fixed_poses/);
   assert.doesNotMatch(colmapExporter, /read_gaussian_ply|source_ply/);
-  assert.match(colmapTriangulator, /fix_existing_frames\s*=\s*True/);
+  assert.match(colmapTriangulator, /fix_existing_frames\s*=\s*not refine_poses/);
+  assert.match(html, /dynamic4dColmapPoseMode/);
   assert.match(colmapTriangulator, /triangulate_points/);
   assert.match(colmapTriangulator, /write_rig/);
   assert.match(colmapTriangulator, /write_frame/);

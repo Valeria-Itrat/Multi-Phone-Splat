@@ -72,12 +72,12 @@ class Camera:
 
 def load_cameras(calibration_summary_path: Path) -> dict[str, Camera]:
     summary = read_json(calibration_summary_path)
-    if summary.get("coordinateFrame") != "apriltag:0" or not summary.get("referenceTagMapped"):
-        raise ValueError("Calibration must be anchored to AprilTag 0")
+    if not str(summary.get("coordinateFrame", "")).startswith("apriltag:") or not summary.get("referenceTagMapped"):
+        raise ValueError("Calibration must be anchored to a mapped AprilTag")
     intrinsics = read_json(Path(summary["outputs"]["intrinsics"]))["cameras"]
     extrinsics_document = read_json(Path(summary["outputs"]["extrinsics"]))
     if extrinsics_document.get("poseConvention") != "cameraFromReferenceTag":
-        raise ValueError("Calibration extrinsics must map the Tag 0 world frame into each camera")
+        raise ValueError("Calibration extrinsics must map the reference-tag world frame into each camera")
     cameras: dict[str, Camera] = {}
     for camera_id, intrinsic in intrinsics.items():
         extrinsic = extrinsics_document["cameras"].get(camera_id)

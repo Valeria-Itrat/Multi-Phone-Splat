@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Synced Splat Control | Rice EXP LAB</title>
   <link rel="stylesheet" href="/styles.css?v=0.2.8">
-  <link rel="stylesheet" href="/gateway.css?v=0.3">
+  <link rel="stylesheet" href="/gateway.css?v=0.4">
   <link rel="stylesheet" href="/controls.css?v=0.2.2">
   <link rel="stylesheet" href="/viewer.css?v=0.1.1">
 </head>
@@ -39,7 +39,10 @@
         <div class="view-heading">
           <div><span class="kicker">ARRAY MANAGEMENT</span><h1>Devices</h1></div>
           <div class="heading-tools">
-            <span class="live-readout"><i></i><b id="onlineCount">0 selected / 0 configured</b></span>
+            <div class="live-selection-tools">
+              <span class="live-readout"><i></i><b id="onlineCount">0 selected / 0 configured</b></span>
+              <button type="button" id="deselectAllPhonesBtn">DESELECT ALL PHONES</button>
+            </div>
             <button class="secondary-button" id="gatewayBtn">START PREVIEW GATEWAY</button>
           </div>
         </div>
@@ -66,8 +69,8 @@
         <nav class="calibration-tabs" aria-label="Calibration sections">
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
           <button data-calibration-tab="results">SOLVE CALIBRATION</button>
-          <button data-calibration-tab="recalibrate">QUICK RECALIBRATION</button>
-          <button data-calibration-tab="photometric">COLORCHECKER</button>
+          <button data-calibration-tab="quick-recalibration">QUICK RECALIBRATION</button>
+          <button data-calibration-tab="validate">VALIDATE CALIBRATION</button>
         </nav>
 
         <div class="calibration-panel active" data-calibration-panel="charuco">
@@ -87,13 +90,14 @@
                 <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
                 <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
                 <label>INITIAL REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
-                <label>AUTO CAPTURE INTERVAL (S)<input id="charucoAutoIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
+                <label>POSE COUNT<input id="charucoBatchPoseCount" type="number" min="1" max="300" step="1" value="20"></label>
+                <label>TIME BETWEEN POSES (S)<input id="charucoAutoIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
                 <label class="wide">SESSION TO EXTEND<select id="charucoResumeSession"></select></label>
               </div>
               <div class="charuco-actions">
-                <button id="startCharucoSessionBtn">NEW AUTO SESSION</button>
+                <button id="startCharucoSessionBtn">NEW BATCH SESSION</button>
                 <button id="resumeCharucoSessionBtn">CONTINUE SELECTED SESSION</button>
-                <button class="primary-action" id="captureCharucoPoseBtn" disabled>STOP AUTO CAPTURE</button>
+                <button class="primary-action" id="captureCharucoPoseBtn" disabled>BATCH CAPTURE RUNNING</button>
                 <button id="finishCharucoSessionBtn" disabled>FINISH + TRANSFER SESSION</button>
                 <button class="danger-action" id="cancelCharucoSessionBtn" disabled>CANCEL SESSION</button>
               </div>
@@ -143,7 +147,7 @@
                 <label>TRANSFERRED SESSION<select id="calibrationSessionSelect"></select></label>
                 <label>APRILTAG FAMILY<select id="aprilTagFamily"><option>36H11</option><option>36H10</option><option>25H9</option><option>16H5</option></select></label>
                 <label>APRILTAG BLACK SQUARE SIZE (M)<input id="aprilTagSizeM" type="number" min="0.001" max="2" step="0.001" value="0.17"></label>
-                <label>FINAL WORLD ORIGIN<input id="calibrationWorldOrigin" value="APRILTAG 0" readonly></label>
+                <label>FINAL WORLD ORIGIN<input id="calibrationWorldOrigin" value="AUTO / TAG 0 PREFERRED" readonly></label>
               </div>
               <div class="calibration-run-actions"><button class="primary-action" id="runCalibrationBtn">GENERATE CALIBRATION PROFILE</button></div>
               <div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div>
@@ -155,7 +159,74 @@
           </div>
         </div>
 
-        <div class="calibration-panel" data-calibration-panel="recalibrate">
+        <div class="calibration-panel" data-calibration-panel="quick-recalibration">
+          <div class="summary-strip">
+            <div><span>BASE PROFILE</span><strong id="selectiveRecalibrationBase">NONE</strong></div>
+            <div><span>CAMERAS TO UPDATE</span><strong id="selectiveRecalibrationCount">0</strong></div>
+            <div><span>OTHER CAMERAS</span><strong>RETAINED</strong></div>
+            <div><span>OUTPUT</span><strong id="selectiveRecalibrationOutputState">NEW PROFILE</strong></div>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>IMMUTABLE DERIVATION</span><h2>Recalculate selected camera poses</h2></div><b id="selectiveRecalibrationState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>BASE CALIBRATION PROFILE<select id="selectiveRecalibrationSession"></select></label>
+              </div>
+              <span class="field-name">CAMERAS TO RECALCULATE</span>
+              <div id="selectiveRecalibrationCameras" class="dynamic4d-camera-options"></div>
+              <div class="calibration-run-actions"><button class="primary-action" id="runSelectiveRecalibrationBtn">CAPTURE ALL + CREATE DERIVED PROFILE</button></div>
+              <p class="empty-state">Every phone takes a fresh image. Only checked cameras receive new extrinsics; all other poses and every intrinsic are copied from the base profile.</p>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>ROBUST POSE QUALITY</span><h2>Recalibration result</h2></div><b id="selectiveRecalibrationResultState">NOT RUN</b></div>
+              <div class="calibration-quality-list" id="selectiveRecalibrationResults"><p class="empty-state">Select moved cameras and keep at least half of the unchanged cameras viewing the fixed AprilTags.</p></div>
+            </section>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>FRESH WELL-EXPOSED CAPTURE</span><h2>Rebuild fixed AprilTag map</h2></div><b id="rebuildTagMapState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>BASE CALIBRATION PROFILE<select id="rebuildTagMapSessionSelect"></select></label>
+                <label>BLACK SQUARE SIZE (M)<input id="rebuildTagMapSizeM" type="number" min="0.01" max="1" step="0.001" value="0.165"></label>
+                <label>SIZE OVERRIDES (ID:M)<input id="rebuildTagSizeOverrides" value="13:0.150,14:0.150,15:0.150,16:0.150"></label>
+                <label>CAMERA POSES<input value="RETAINED / CHARUCO" readonly></label>
+              </div>
+              <div class="calibration-run-actions"><button class="primary-action" id="rebuildTagMapBtn">CAPTURE ALL + CREATE NEW TAG MAP</button></div>
+              <p class="empty-state">Adjust exposure in the live previews first. This captures every phone, rebuilds only the tag map, and creates a new calibration profile without changing intrinsics or camera extrinsics.</p>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>MAP QUALITY</span><h2>New tag-map result</h2></div><b id="rebuildTagMapResultState">NOT RUN</b></div>
+              <div class="calibration-quality-list" id="rebuildTagMapResult"><p class="empty-state">The new profile is accepted only when it contains a robust multiview reference tag.</p></div>
+            </section>
+          </div>
+        </div>
+
+        <div class="calibration-panel" data-calibration-panel="validate">
+          <div class="summary-strip">
+            <div><span>PROFILE</span><strong id="validationProfile">NONE</strong></div>
+            <div><span>CAMERAS PASSED</span><strong id="validationPassCount">-</strong></div>
+            <div><span>RMS THRESHOLD</span><strong id="validationThresholdSummary">1.5 PX</strong></div>
+            <div><span>RESULT</span><strong id="validationResultState">NOT RUN</strong></div>
+          </div>
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>FRESH ARRAY CAPTURE</span><h2>Independent calibration check</h2></div><b id="calibrationValidationState">IDLE</b></div>
+              <div class="calibration-form">
+                <label>CALIBRATION PROFILE<select id="validationSessionSelect"></select></label>
+                <label>PASS RMS (PX)<input id="validationPassRmsPx" type="number" min="0.1" max="20" step="0.1" value="1.5"></label>
+                <label>CALIBRATION CHANGES<input value="NONE / READ-ONLY" readonly></label>
+              </div>
+              <div class="calibration-run-actions"><button class="primary-action" id="validateCalibrationBtn">CAPTURE + VALIDATE CALIBRATION</button></div>
+              <p class="empty-state">Takes one new image with every calibrated phone, then compares detected AprilTag corners with projections from the saved calibration.</p>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>REPROJECTION QUALITY</span><h2>Latest validation</h2></div><b id="validationOverallState">NOT RUN</b></div>
+              <div class="calibration-quality-list" id="validationCameraQuality"><p class="empty-state">Run validation with the fixed AprilTags visible to every phone.</p></div>
+            </section>
+          </div>
+        </div>
+
+        <div class="calibration-panel" data-calibration-panel="legacy-recalibrate" hidden>
           <div class="summary-strip">
             <div><span>BASE PROFILE</span><strong id="recalibrationProfile">NONE</strong></div>
             <div><span>CAMERA</span><strong id="recalibrationCameraState">-</strong></div>
@@ -202,44 +273,6 @@
           </div>
         </div>
 
-        <div class="calibration-panel" data-calibration-panel="photometric">
-          <div class="summary-strip">
-            <div><span>CHART</span><strong>CLASSIC 24</strong></div>
-            <div><span>PROFILE STATUS</span><strong id="photometricProfileStatus">NOT GENERATED</strong></div>
-            <div><span>CAMERAS READY</span><strong id="photometricReadyCount">0 / 0</strong></div>
-            <div><span>DETECTIONS</span><strong id="photometricDetectionCount">0</strong></div>
-          </div>
-          <div class="calibration-solve-grid">
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>PHOTOMETRIC INPUT</span><h2>ColorChecker capture</h2></div><b id="photometricSolveState">IDLE</b></div>
-              <div class="calibration-form">
-                <label>COLORCHECKER SESSION<select id="photometricSessionSelect"></select></label>
-                <label>CHART TYPE<input value="X-RITE / CALIBRITE CLASSIC 24" readonly></label>
-                <label>AUTO CAPTURE INTERVAL (S)<input id="photometricIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
-              </div>
-              <div class="charuco-actions photometric-capture-actions">
-                <button id="startPhotometricCaptureBtn">NEW AUTO SESSION</button>
-                <button id="resumePhotometricCaptureBtn">ADD IMAGES TO SESSION</button>
-                <button id="togglePhotometricCaptureBtn" disabled>PAUSE AUTO CAPTURE</button>
-                <button id="finishPhotometricCaptureBtn" disabled>FINISH + TRANSFER SESSION</button>
-                <button class="danger-action" id="cancelPhotometricCaptureBtn" disabled>CANCEL SESSION</button>
-              </div>
-              <div class="photometric-session-strip">
-                <div><span>ACTIVE SESSION</span><strong id="photometricCaptureSessionId">NONE</strong></div>
-                <div><span>SAMPLES</span><strong id="photometricSampleCount">0</strong></div>
-                <div><span>NEXT SAMPLE</span><strong id="photometricNextCapture">-</strong></div>
-              </div>
-              <div class="calibration-run-actions">
-                <button class="primary-action" id="runPhotometricBtn">GENERATE COLOR PROFILE</button>
-              </div>
-              <div class="calibration-output-list" id="photometricOutputs"><p class="empty-state">Select a transferred session containing the ColorChecker in view.</p></div>
-            </section>
-            <section class="tool-panel">
-              <div class="panel-heading"><div><span>PER-CAMERA QUALITY</span><h2>Color correction</h2></div><b id="photometricCameraSolved">0 / 0</b></div>
-              <div class="calibration-quality-list" id="photometricCameraQuality"><p class="empty-state">Generate a profile to inspect chart detections and residual color error.</p></div>
-            </section>
-          </div>
-        </div>
       </section>
 
       <section id="synchronization" class="view">
@@ -358,7 +391,7 @@
             <label><span class="field-name">TAG 0 CALIBRATION</span><select id="splatCalibrationSession"></select></label>
             <fieldset class="da3-camera-picker"><legend>CAMERAS USED BY DA3</legend><div id="splatCameraChoices"></div><small id="splatCameraStatus"></small></fieldset>
           </div>
-          <div hidden aria-hidden="true"><input id="useCalibratedCameras" type="checkbox" checked><select id="splatPhotometricProfile"></select><b id="splatPhotometricStatus"></b><input id="usePhotometricProfile" type="checkbox"></div>
+          <div hidden aria-hidden="true"><input id="useCalibratedCameras" type="checkbox" checked></div>
           <div class="compact-actions">
             <button id="refreshSplatInputs" data-tooltip="Reload transferred sessions and available DA3 frames">REFRESH INPUTS</button>
             <button id="captureSingleSplatFrame" data-tooltip="Capture one synchronized instant without starting reconstruction">CAPTURE + TRANSFER 1 FRAME</button>
@@ -372,7 +405,7 @@
           <div><span class="kicker">DEDICATED PSEUDO-4D VIEWER</span><h1>DA3 temporal review</h1></div>
           <div class="playback-tools">
             <label>DA3 SESSION<select id="da3ReviewSession" aria-label="DA3 review session"></select></label>
-            <label>PLAYBACK RATE<select id="da3ReviewRate" aria-label="DA3 playback rate"><option value="2">2 FPS</option><option value="4" selected>4 FPS</option><option value="6">6 FPS</option><option value="8">8 FPS</option></select></label>
+            <label>PLAYBACK SPEED<select id="da3ReviewRate" aria-label="DA3 playback speed"><option value="0.25">0.25X</option><option value="0.5">0.5X</option><option value="1" selected>1X</option><option value="1.5">1.5X</option><option value="2">2X</option></select></label>
             <label>SCENE UP<select id="da3ReviewUp" aria-label="DA3 scene up"><option value="-Y" selected>-Y / RIG DEFAULT</option><option value="+Y">+Y</option><option value="+X">+X</option><option value="-X">-X</option><option value="+Z">+Z</option><option value="-Z">-Z</option></select></label>
             <button id="refreshDa3Review">REFRESH</button>
           </div>
@@ -428,7 +461,8 @@
             <header class="dynamic4d-step-head"><div><span>03</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>
             <div class="workflow-field-grid geometry-field-grid">
               <label><span class="field-name">TRIANGULATION FRAME<span class="field-help" tabindex="0" data-tooltip="Synchronized timestamp used for COLMAP feature matching and triangulation while calibrated camera poses remain fixed.">?</span></span><input id="dynamic4dCanonicalFrame" type="number" min="0" step="1" value="0"></label>
-              <label><span class="field-name">MINIMUM POINTS<span class="field-help" tabindex="0" data-tooltip="Reject the COLMAP dataset when fixed-pose triangulation finds fewer reliable 3D points than this threshold.">?</span></span><input id="dynamic4dMinimumPoints" type="number" min="20" max="100000" step="20" value="100"></label>
+              <label><span class="field-name">MINIMUM RELIABLE POINTS<span class="field-help" tabindex="0" data-tooltip="Accept the initial cloud only after at least this many filtered points have tracks in 3+ cameras, low reprojection error, and robust spatial support.">?</span></span><input id="dynamic4dMinimumPoints" type="number" min="100" max="100000" step="100" value="500"></label>
+              <label><span class="field-name">COLMAP CAMERA POSES<span class="field-help" tabindex="0" data-tooltip="Keep calibrated poses fixed, or refine only extrinsics from calibrated initialization while intrinsics remain fixed.">?</span></span><select id="dynamic4dColmapPoseMode"><option value="refine">CALIBRATED / REFINE EXTRINSICS</option><option value="fixed">CALIBRATED / FIXED</option></select></label>
               <label><span class="field-name">REFERENCE CAMERA<span class="field-help" tabindex="0" data-tooltip="Camera used for temporal previews and evaluation renders. It remains in training unless the holdout option is enabled.">?</span></span><select id="dynamic4dValidationCamera"><option value="cam-10">CAM-10</option></select></label>
               <label><span class="field-name">IMAGE RESOLUTION<span class="field-help" tabindex="0" data-tooltip="Image reduction applied during COLMAP export. Start at 4X; use 2X for the quality run.">?</span></span><select id="dynamic4dDownscale"><option value="4">4X / TEST</option><option value="2">2X / QUALITY</option><option value="1">1X / FULL</option></select></label>
               <label class="dynamic4d-holdout-toggle"><span class="field-name">VALIDATION SPLIT<span class="field-help" tabindex="0" data-tooltip="Exclude the reference camera from optimization for an unbiased viewpoint metric. Leave off when every selected viewpoint is needed for reconstruction quality.">?</span></span><span><input id="dynamic4dHoldOutValidation" type="checkbox"><i>RESERVE REFERENCE CAMERA</i></span></label>
@@ -703,6 +737,6 @@
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
   <script src="/skeleton-viewer.js?v=0.2"></script>
-  <script src="/app.js?v=0.2.18"></script>
+  <script src="/app.js?v=0.2.36"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 param(
-    [string]$CameraScopeRoot = "C:\Users\EXP_Research\Documents\GitHub\CameraScope",
+    [string]$CameraScopeRoot = "C:\Users\EXP_Research\OneDrive - Rice University\Documents\GitHub\CameraScope",
 
     [string]$DepthAnythingRoot = "C:\Users\EXP_Research\repo\Depth-Anything-3",
 
@@ -75,8 +75,6 @@ param(
     [string]$CalibrationSummary = "",
 
     [string]$Da3CameraIds = "",
-
-    [string]$PhotometricProfile = "",
 
     [string]$FrameSession = "",
 
@@ -622,7 +620,7 @@ if (-not $SkipDa3) {
             "--process-res-method", $Da3ProcessResMethod,
             "--ref-view-strategy", $Da3RefViewStrategy,
             "--preview-video",
-            "--preview-fps", "15"
+            "--preview-fps", "30"
         )
         if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) { $da3Args += @("--frame-folder", $FrameFolder) }
         if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
@@ -641,7 +639,7 @@ if (-not $SkipDa3) {
         foreach ($frameImageDir in $frameImageDirs) {
             $frameSplatDir = Join-Path $activeSplatDir $frameImageDir.Name
             New-Item -ItemType Directory -Force -Path $frameSplatDir | Out-Null
-            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary) -or -not [string]::IsNullOrWhiteSpace($PhotometricProfile)) {
+            if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
                 throw "Calibrated DA3 input currently requires -UseSequentialDa3"
             }
             # PowerShell script parameters must be splatted by name. An array

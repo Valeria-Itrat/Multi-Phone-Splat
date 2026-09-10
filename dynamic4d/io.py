@@ -183,12 +183,16 @@ class Camera:
 def load_calibration(summary_path: Path) -> dict[str, Camera]:
     summary_path = summary_path.resolve()
     summary = read_json(summary_path)
-    if summary.get("coordinateFrame") != "apriltag:0" or not summary.get("referenceTagMapped"):
-        raise ValueError("Calibration must be anchored to AprilTag 0")
+    coordinate_frame = str(summary.get("coordinateFrame", ""))
+    april_tag_frame = coordinate_frame.startswith("apriltag:") and summary.get("referenceTagMapped")
+    camera_frame = coordinate_frame.startswith("camera:")
+    if not april_tag_frame and not camera_frame:
+        raise ValueError("Calibration must be anchored to a mapped AprilTag or reference camera")
     intrinsics = read_json(_resolve(summary_path, summary["outputs"]["intrinsics"]))["cameras"]
     extrinsics = read_json(_resolve(summary_path, summary["outputs"]["extrinsics"]))
-    if extrinsics.get("poseConvention") != "cameraFromReferenceTag":
-        raise ValueError("Expected world/tag0-to-camera OpenCV extrinsics")
+    expected_convention = "cameraFromReferenceTag" if april_tag_frame else "cameraFromReferenceCamera"
+    if extrinsics.get("poseConvention") != expected_convention:
+        raise ValueError(f"Expected {expected_convention} OpenCV extrinsics")
     cameras: dict[str, Camera] = {}
     for camera_id, intrinsic in intrinsics.items():
         pose = extrinsics.get("cameras", {}).get(camera_id)

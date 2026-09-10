@@ -26,28 +26,6 @@ def _selected_frames(frames: list[dict], config: dict) -> list[dict]:
     return selected
 
 
-def _load_photometric_profile(path: Path | None) -> dict | None:
-    if not path:
-        return None
-    profile = read_json(path)
-    if profile.get("profileType") != "mcc24-srgb-channel-affine":
-        raise ValueError("Unsupported photometric profile")
-    return profile
-
-
-def _apply_photometric(image: np.ndarray, camera_id: str, profile: dict | None) -> np.ndarray:
-    if not profile:
-        return image
-    correction = profile.get("cameras", {}).get(camera_id)
-    if not correction or correction.get("status") != "ready":
-        raise ValueError(f"Photometric profile is not ready for {camera_id}")
-    scale = np.asarray(correction["rgbScale"], dtype=np.float32).reshape(1, 1, 3)
-    offset = np.asarray(correction["rgbOffset"], dtype=np.float32).reshape(1, 1, 3)
-    rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
-    corrected = np.clip(rgb * scale + offset, 0.0, 1.0)
-    return cv2.cvtColor(np.round(corrected * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
-
-
 def _rotate_image(image: np.ndarray, degrees: int) -> np.ndarray:
     rotations = {
         0: lambda value: value,
@@ -72,13 +50,11 @@ def prepare_dataset(
     capture_manifest_path: Path,
     calibration_summary_path: Path,
     config: dict,
-    photometric_profile_path: Path | None = None,
 ) -> dict:
     workspace.update_stage("prepare", "running")
     manifest = read_json(capture_manifest_path)
     session_root = capture_manifest_path.parent
     cameras = load_cameras(calibration_summary_path)
-    photometric = _load_photometric_profile(photometric_profile_path) if config["prepare"].get("applyPhotometricProfile") else None
     frames = []
     scaled_cameras: dict[str, Camera] = {}
     quality = int(config["prepare"].get("jpegQuality", 95))
@@ -108,11 +84,10 @@ def prepare_dataset(
             oriented = _rotate_image(undistorted, rotation)
             camera = camera.rotated(rotation)
             scaled_cameras[camera_id] = camera
-            corrected = _apply_photometric(oriented, camera_id, photometric)
             relative_image = Path("inputs") / frame_id / f"{camera_id}.jpg"
             target = workspace.root / relative_image
             target.parent.mkdir(parents=True, exist_ok=True)
-            if not cv2.imwrite(str(target), corrected, [cv2.IMWRITE_JPEG_QUALITY, quality]):
+            if not cv2.imwrite(str(target), oriented, [cv2.IMWRITE_JPEG_QUALITY, quality]):
                 raise OSError(f"Could not write {target}")
             views.append({
                 "cameraId": camera_id,
@@ -132,13 +107,13 @@ def prepare_dataset(
         })
     if not frames:
         raise ValueError("No calibrated multi-view frames could be prepared")
+    calibration_summary = read_json(calibration_summary_path)
     dataset = {
         "schemaVersion": 1,
         "sessionId": manifest.get("session", session_root.name),
-        "coordinateFrame": "apriltag:0",
+        "coordinateFrame": calibration_summary.get("coordinateFrame", "apriltag:0"),
         "poseConvention": "worldToCamera",
         "jointSchema": "coco17",
-        "photometricProfile": str(photometric_profile_path.resolve()) if photometric_profile_path else None,
         "cameras": {camera_id: camera.to_json() for camera_id, camera in sorted(scaled_cameras.items())},
         "frames": frames,
     }

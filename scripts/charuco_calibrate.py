@@ -94,7 +94,10 @@ def inspect_session(session_path: Path, min_corners: int, annotations: bool) -> 
             continue
         manifest = load_json(Path(manifest_value))
         candidates: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        pose_sequence_index = pose.get("batchSequenceIndex")
         for frame in manifest.get("frames", []):
+            if pose_sequence_index is not None and int(frame.get("sequenceIndex", -1)) != int(pose_sequence_index):
+                continue
             frame_dir = Path(pose["frameDirectory"]) / frame["folder"]
             for item in frame.get("files", []):
                 if item.get("dropped") or item.get("transferFailed"):

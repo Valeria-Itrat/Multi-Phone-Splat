@@ -9,7 +9,7 @@ import numpy as np
 
 from dynamic4d.geometry import OPENCV_TO_OPENGL, audit_geometry
 from dynamic4d.colmap_export import _write_point_cloud_ply, export_official_4dgs_dataset
-from dynamic4d.colmap_triangulation import _quality_assessment
+from dynamic4d.colmap_triangulation import _filter_point_ids, _quality_assessment
 from dynamic4d.full_scene import _write_sampled_ply, prepare_full_scene_dataset, read_gaussian_ply
 from dynamic4d.io import Camera, CaptureSession, FrameGroup
 from dynamic4d.official_4dgs import _checkpoint_iterations, _latest_checkpoint
@@ -36,6 +36,7 @@ class Dynamic4dTests(unittest.TestCase):
             "connectedPairRatio": 0.5,
             "cameraGraphConnected": False,
             "minimumStrongPairDegree": 0,
+            "perCamera": [{"pointCount": 10}],
         }
         quality = _quality_assessment(metrics, 100)
         self.assertEqual(quality["status"], "rejected")
@@ -51,10 +52,33 @@ class Dynamic4dTests(unittest.TestCase):
             "connectedPairRatio": 1.0,
             "cameraGraphConnected": True,
             "minimumStrongPairDegree": 3,
+            "perCamera": [{"pointCount": 200}, {"pointCount": 180}, {"pointCount": 190}],
         }
         quality = _quality_assessment(metrics, 100)
         self.assertEqual(quality["status"], "ready")
         self.assertTrue(quality["trainingRecommended"])
+
+    def test_colmap_filter_removes_short_tracks_high_error_and_spatial_outliers(self):
+        class Track:
+            def __init__(self, length): self.elements = [object()] * length
+        class Point:
+            def __init__(self, xyz, track=3, error=0.5):
+                self.xyz, self.track, self.error = np.asarray(xyz), Track(track), error
+                self.color = np.asarray([127, 127, 127])
+        class Reconstruction:
+            def __init__(self, points): self.points = points
+            def point3D(self, point_id): return self.points[point_id]
+        points = {index: Point([index * 0.01, 0.0, 1.0]) for index in range(20)}
+        points[20] = Point([0.1, 0.0, 1.0], track=2)
+        points[21] = Point([0.1, 0.0, 1.0], error=8.0)
+        points[22] = Point([100.0, 100.0, 100.0])
+        kept, report = _filter_point_ids(Reconstruction(points), sorted(points))
+        self.assertNotIn(20, kept)
+        self.assertNotIn(21, kept)
+        self.assertNotIn(22, kept)
+        self.assertEqual(report["rejectedShortTrackCount"], 1)
+        self.assertEqual(report["rejectedHighErrorCount"], 1)
+        self.assertGreaterEqual(report["rejectedSpatialOutlierCount"], 1)
 
     def test_session_loader_accepts_camera_missing_from_one_frame(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -179,7 +203,7 @@ class Dynamic4dTests(unittest.TestCase):
                 frames.append({"frameIndex": frame_index, "timestampNs": frame_index * 10, "views": views})
             dataset_path = root / "dataset.json"
             dataset_path.write_text(json.dumps({"cameraIds": camera_ids, "frames": frames}), encoding="utf-8")
-            def fake_triangulation(colmap_root, dataset_root, frame_index, minimum_points):
+            def fake_triangulation(colmap_root, dataset_root, frame_index, minimum_points, *args):
                 xyz = np.asarray([[0.0, 0.0, 2.0]] * 100, np.float32)
                 rgb = np.full((100, 3), 127, np.uint8)
                 _write_point_cloud_ply(colmap_root / "sparse" / "0" / "points3D.ply", xyz, rgb)
@@ -187,7 +211,8 @@ class Dynamic4dTests(unittest.TestCase):
                 return {
                     "backend": "pycolmap/fixed-pose-triangulation", "frameIndex": frame_index,
                     "imageCount": 3, "pointCount": 100, "meanReprojectionErrorPx": 0.5,
-                    "meanTrackLength": 2.0, "maximumPoseDrift": 0.0,
+                    "meanTrackLength": 3.0, "maximumPoseDrift": 0.0,
+                    "quality": {"status": "ready", "trainingRecommended": True},
                 }
             triangulate.side_effect = fake_triangulation
             report = export_official_4dgs_dataset(

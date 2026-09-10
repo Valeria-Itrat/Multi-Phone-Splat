@@ -61,6 +61,25 @@ function playCaptureStartSound() {
   });
 }
 
+function playCaptureEndSound() {
+  enableAudio();
+  if (!audioContext || audioContext.state !== 'running') return;
+  const start = audioContext.currentTime;
+  [880, 660, 440].forEach((frequency, index) => {
+    const oscillator = audioContext.createOscillator();
+    const gain = audioContext.createGain();
+    const noteStart = start + index * 0.1;
+    oscillator.type = 'triangle';
+    oscillator.frequency.value = frequency;
+    gain.gain.setValueAtTime(0.0001, noteStart);
+    gain.gain.exponentialRampToValueAtTime(0.16, noteStart + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + 0.09);
+    oscillator.connect(gain).connect(audioContext.destination);
+    oscillator.start(noteStart);
+    oscillator.stop(noteStart + 0.1);
+  });
+}
+
 async function refresh() {
   try {
     const response = await fetch('/api/participant-preview', { cache:'no-store' });
@@ -72,6 +91,7 @@ async function refresh() {
     }
     const captureState = data.capture?.state || 'ready';
     if (lastCaptureState && lastCaptureState !== 'capturing' && captureState === 'capturing') playCaptureStartSound();
+    if (lastCaptureState === 'capturing' && captureState !== 'capturing') playCaptureEndSound();
     lastCaptureState = captureState;
     document.body.className = captureState;
     document.querySelector('#captureLabel').textContent = data.capture?.label || 'READY';

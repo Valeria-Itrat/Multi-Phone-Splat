@@ -6,7 +6,7 @@
 
 .cam {
   min-width: 0;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 4 / 5;
   position: relative;
   overflow: hidden;
   border: 1px solid #46515d;
@@ -22,6 +22,9 @@
   height: 100%;
   border: 0;
   background: #0d1014;
+  /* Phones are mounted vertically; rotate the live WebRTC viewport for review. */
+  transform: rotate(90deg);
+  transform-origin: center;
 }
 
 .cam-noise {
@@ -105,7 +108,7 @@
 }
 
 @media (max-width: 1900px) {
-  .camera-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .camera-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1500px) {

@@ -12,7 +12,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "frames": {"start": 0, "count": None, "stride": 1},
     "prepare": {
         "jpegQuality": 95,
-        "applyPhotometricProfile": True,
         "cameraRotations": "fromCalibration",
         "worldUpAxis": "-y",
     },
