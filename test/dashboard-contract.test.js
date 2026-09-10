@@ -287,7 +287,7 @@ test('splat generation explicitly selects capture session and frame scope', () =
 });
 
 test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => {
-  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'segmentDynamic4d', 'dynamic4dSegmentationDifference', 'dynamic4dSegmentationFlow', 'dynamic4dSegmentationMinimumArea', 'dynamic4dSegmentationStatus', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dMaskWeight', 'dynamic4dRequireMasks', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
+  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/dynamic4d\/run/);
@@ -314,7 +314,7 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(server, /function runDynamic4d/);
   assert.match(server, /candidate\.hasDataset && candidate\.dynamicSession === dynamic\.session\.session/);
   assert.match(server, /function dynamic4dRunData/);
-  assert.match(server, /path\.join\(input\.sessionPath, 'frame-manifest\.json'\)/);
+  assert.match(server, /dynamicSession: dynamic\.sessionPath/);
   assert.match(server, /DYNAMIC4D_SCRIPT/);
   assert.match(server, /serveDynamic4dStaticFile/);
   assert.match(server, /serveDynamic4dDynamicFile/);
@@ -328,15 +328,11 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.doesNotMatch(html, /CAPTURE EMPTY RIG|DIFF TEST|DIFF ALL|dynamic4dBackgroundSession/);
   assert.doesNotMatch(app, /captureDynamic4dBackground|testDynamic4dMask|generateDynamic4dMasks|showDynamic4dFrame/);
   assert.doesNotMatch(server, /\/api\/dynamic4d\/(background|preview)|mask-preview|visual-hull|foreground-static/);
-  assert.match(html, /GENERATE DYNAMIC MASKS/);
-  assert.match(app, /runDynamic4d\('segment'\)/);
-  assert.match(server, /Generic dynamic-region segmentation/);
-  assert.match(server, /serveDynamic4dMaskReviewFile/);
-  assert.match(html, /id="dynamic4dMaskReviewCanvas"/);
-  assert.match(app, /drawDynamicMaskReview/);
-  assert.match(colmapExporter, /dynamic_masks/);
-  assert.match(official4dgs, /MASKED_TRAINER/);
-  assert.match(fs.readFileSync(path.join(root, 'scripts', 'train_official_4dgs_masked.py'), 'utf8'), /weights_only=False/);
+  assert.doesNotMatch(html, /GENERATE DYNAMIC MASKS|dynamic4dMask|Segmentation/);
+  assert.doesNotMatch(app, /runDynamic4d\('segment'\)|drawDynamicMaskReview|dynamicMaskWeight/);
+  assert.doesNotMatch(server, /Generic dynamic-region segmentation|serveDynamic4dMaskReviewFile|human4d/i);
+  assert.doesNotMatch(colmapExporter, /dynamic_masks|dynamicMask/);
+  assert.doesNotMatch(official4dgs, /MASKED_TRAINER|useDynamicMasks|dynamicMask/);
   assert.match(colmapExporter, /cameras\.txt/);
   assert.match(colmapExporter, /images\.txt/);
   assert.match(colmapTriangulator, /points3D\.txt/);
@@ -362,14 +358,7 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(app, /viewerMode === 'point-cloud'/);
   assert.match(official4dgs, /hustvl\/4DGaussians/);
   assert.doesNotMatch(official4dgs, /gsplat/);
-  assert.doesNotMatch(html, /id="runHuman4dBtn"/);
-  assert.doesNotMatch(html, /id="skeletonCanvas"/);
-  // Paused Human4D code remains available without occupying the active UI.
-  assert.match(server, /function runHuman4d/);
-  assert.match(server, /function human4dSkeletonData/);
-  assert.match(server, /function runHuman4dBody/);
-  assert.match(server, /HUMAN4D_SCRIPT/);
-  assert.match(html, /id="human4dPython"/);
+  assert.doesNotMatch(html, /human4d|skeleton/i);
   assert.match(html, /id="official4dgsRoot"/);
   assert.match(html, /id="official4dgsPython"/);
 });

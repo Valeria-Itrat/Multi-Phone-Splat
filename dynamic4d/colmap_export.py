@@ -86,13 +86,11 @@ def export_official_4dgs_dataset(
     downscale = max(1, int(options.get("downscale", 4)))
     root = output_dir / "dataset"
     image_root = root / "ims"
-    mask_root = root / "dynamic_masks"
     colmap_root = root / "colmap"
     colmap_images = colmap_root / "images"
     sparse = colmap_root / "sparse" / "0"
     sparse.mkdir(parents=True, exist_ok=True)
     image_root.mkdir(parents=True, exist_ok=True)
-    mask_root.mkdir(parents=True, exist_ok=True)
     colmap_images.mkdir(parents=True, exist_ok=True)
 
     first_view = frames[0]["views"][0]
@@ -150,8 +148,6 @@ def export_official_4dgs_dataset(
     image_lines = ["# Image list with two lines of data per image:", "# IMAGE_ID, QW, QX, QY, QZ, TX, TY, TZ, CAMERA_ID, NAME", "# POINTS2D[] as (X, Y, POINT3D_ID)"]
     image_id = 1
     exported_views = 0
-    masked_views = 0
-    mask_coverages: list[float] = []
     for frame in frames:
         views = {str(view["cameraId"]): view for view in frame.get("views", [])}
         train_group = {"fn": [], "mask_fn": [], "k": [], "w2c": [], "cam_id": []}
@@ -179,19 +175,6 @@ def export_official_4dgs_dataset(
                 raise ValueError(f"Could not write official 4DGS image: {target}")
             _link_or_copy(target, colmap_images / name)
             mask_name = ""
-            source_mask = view.get("dynamicMask")
-            if source_mask:
-                mask = cv2.imread(str(source_mask), cv2.IMREAD_GRAYSCALE)
-                if mask is None:
-                    raise ValueError(f"Could not read dynamic mask: {source_mask}")
-                if mask.shape[1] != width or mask.shape[0] != height:
-                    mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_NEAREST)
-                mask = cv2.remap(mask, map_x, map_y, interpolation=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
-                mask_name = Path(name).with_suffix(".png").name
-                if not cv2.imwrite(str(mask_root / mask_name), mask):
-                    raise ValueError(f"Could not write official 4DGS mask: {mask_root / mask_name}")
-                masked_views += 1
-                mask_coverages.append(float(np.count_nonzero(mask) / mask.size))
             camera = scaled_cameras[camera_id]
             if camera_id in training_ids:
                 train_group["fn"].append(name)
@@ -294,13 +277,6 @@ def export_official_4dgs_dataset(
         "colmapRoot": str(colmap_root.resolve()),
         "frameCount": len(train_meta["fn"]),
         "exportedViewCount": exported_views,
-        "dynamicMasks": {
-            "available": masked_views > 0,
-            "maskedViewCount": masked_views,
-            "coverageRatio": masked_views / max(exported_views, 1),
-            "meanPixelCoverage": float(np.mean(mask_coverages)) if mask_coverages else 0.0,
-            "directory": str(mask_root.resolve()),
-        },
         "trainingCameraIds": training_ids,
         "validationCameraIds": [validation_id],
         "validationCameraHeldOut": hold_out_validation,

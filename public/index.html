@@ -328,19 +328,7 @@
             <label><span class="field-name">PREPARED RUN<span class="field-help" tabindex="0" data-tooltip="Run created by Prepare Dataset. Select one to build COLMAP, train, export, or review its results.">?</span></span><select id="dynamic4dRunSelect" disabled><option value="">NO PREPARED RUN</option></select></label>
           </div>
           <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>02</span><strong>Detect dynamic regions</strong></div><div class="compact-actions"><button id="segmentDynamic4d" class="primary-action" title="Detect moving people or objects without requiring a semantic class">GENERATE DYNAMIC MASKS</button></div></header>
-            <div class="workflow-field-grid geometry-field-grid">
-              <label><span class="field-name">APPEARANCE THRESHOLD</span><input id="dynamic4dSegmentationDifference" type="number" min="1" max="255" step="1" value="18"></label>
-              <label><span class="field-name">MOTION THRESHOLD</span><input id="dynamic4dSegmentationFlow" type="number" min="0" max="50" step="0.05" value="0.75"></label>
-              <label><span class="field-name">MINIMUM REGION</span><input id="dynamic4dSegmentationMinimumArea" type="number" min="1" max="1000000" step="32" value="256"></label>
-            </div>
-            <section id="dynamic4dMaskReview" class="dynamic-mask-review" hidden>
-              <header><div><span>MASK REVIEW</span><strong id="dynamic4dMaskReviewLabel">SELECT A VIEW</strong></div><div class="compact-actions"><select id="dynamic4dMaskReviewCamera"></select><input id="dynamic4dMaskReviewFrame" type="range" min="0" max="0" value="0"></div></header>
-              <div class="dynamic-mask-canvas-wrap"><canvas id="dynamic4dMaskReviewCanvas"></canvas><p id="dynamic4dMaskReviewEmpty">GENERATE DYNAMIC MASKS TO REVIEW THE OVERLAY</p></div>
-            </section>
-          </section>
-          <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>03</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>
+            <header class="dynamic4d-step-head"><div><span>02</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>
             <div class="workflow-field-grid geometry-field-grid">
               <label><span class="field-name">TRIANGULATION FRAME<span class="field-help" tabindex="0" data-tooltip="Synchronized timestamp used for COLMAP feature matching and triangulation while calibrated camera poses remain fixed.">?</span></span><input id="dynamic4dCanonicalFrame" type="number" min="0" step="1" value="0"></label>
               <label><span class="field-name">MINIMUM RELIABLE POINTS<span class="field-help" tabindex="0" data-tooltip="Accept the initial cloud only after at least this many filtered points have tracks in 3+ cameras, low reprojection error, and robust spatial support.">?</span></span><input id="dynamic4dMinimumPoints" type="number" min="100" max="100000" step="100" value="500"></label>
@@ -358,12 +346,10 @@
             </section>
           </section>
           <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>04</span><strong>Train and export temporal HexPlane model</strong></div><div class="compact-actions"><button id="exportDynamic4dTimeline" title="Retry only the temporal PLY export from an already trained model">EXPORT TIMELINE</button><button id="trainDynamic4d" class="primary-action" title="Train the official model and export one deformable Gaussian PLY for every timestamp">TRAIN OFFICIAL 4DGS + EXPORT</button></div></header>
+            <header class="dynamic4d-step-head"><div><span>03</span><strong>Train and export temporal HexPlane model</strong></div><div class="compact-actions"><button id="exportDynamic4dTimeline" title="Retry only the temporal PLY export from an already trained model">EXPORT TIMELINE</button><button id="trainDynamic4d" class="primary-action" title="Train the official model and export one deformable Gaussian PLY for every timestamp">TRAIN OFFICIAL 4DGS + EXPORT</button></div></header>
             <div class="workflow-field-grid temporal-field-grid">
               <label><span class="field-name">FINE ITERATIONS<span class="field-help" tabindex="0" data-tooltip="Official fine-stage optimization steps. A shorter coarse stage runs first.">?</span></span><input id="dynamic4dIterations" type="number" min="100" max="100000" step="1000" value="15000"></label>
               <label><span class="field-name">IMPLEMENTATION<span class="field-help" tabindex="0" data-tooltip="Official CVPR 2024 repository with its HexPlane model and CUDA rasterizer.">?</span></span><input value="hustvl/4DGaussians" disabled></label>
-              <label><span class="field-name">DYNAMIC MASK WEIGHT</span><input id="dynamic4dMaskWeight" type="number" min="0" max="20" step="0.25" value="3"></label>
-              <label class="dynamic4d-holdout-toggle"><span class="field-name">MASK REQUIREMENT</span><span><input id="dynamic4dRequireMasks" type="checkbox" checked><i>FAIL IF MASKS ARE MISSING</i></span></label>
               <label class="dynamic4d-holdout-toggle"><span class="field-name">QUALITY OVERRIDE<span class="field-help" tabindex="0" data-tooltip="Allow training a REJECTED COLMAP dataset for diagnostics. WARNING datasets can train normally.">?</span></span><span><input id="dynamic4dQualityOverride" type="checkbox"><i>TRAIN ANYWAY</i></span></label>
             </div>
           </section>
@@ -371,7 +357,6 @@
             <div><span>CAMERA GEOMETRY</span><b id="dynamic4dGeometry">NOT PREPARED</b></div>
             <div><span>SEQUENCE TIMING</span><b id="dynamic4dDynamicSync">NOT PREPARED</b></div>
             <div><span>FULL-SCENE DATASET</span><b id="dynamic4dDatasetStatus">NOT PREPARED</b></div>
-            <div><span>DYNAMIC REGIONS</span><b id="dynamic4dSegmentationStatus">NOT GENERATED</b></div>
             <div><span>COLMAP + TIME DATASET</span><b id="dynamic4dStaticStatus">NOT EXPORTED</b></div>
             <div><span>OFFICIAL HEXPLANE MODEL</span><b id="dynamic4dDynamicStatus">NOT TRAINED</b></div>
           </div>
@@ -510,7 +495,6 @@
           <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
           <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
           <label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label>
-          <label>HUMAN4D CUDA PYTHON<input id="human4dPython" placeholder="C:\path\to\venv\Scripts\python.exe"></label>
           <label class="wide">OFFICIAL 4DGAUSSIANS ROOT<input id="official4dgsRoot" placeholder="C:\path\to\4DGaussians"></label>
           <label class="wide">OFFICIAL 4DGAUSSIANS PYTHON<input id="official4dgsPython" placeholder="C:\path\to\4DGaussians\.venv\Scripts\python.exe"></label>
           <label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label>
@@ -618,7 +602,6 @@
   <script src="/da3-review.js?v=0.1.0"></script>
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
-  <script src="/skeleton-viewer.js?v=0.2"></script>
   <script src="/app.js?v=0.2.36"></script>
 </body>
 </html>

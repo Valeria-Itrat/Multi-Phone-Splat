@@ -64,24 +64,6 @@ The independent **Splat > DA3 Pseudo-4D** tab is a deliberately parallel demo pa
 captures/multi-phone-splat/splats/<session>/<frame>/gs_ply/0000.ply
 ```
 
-### Optional DA3 pruning
-
-Use `scripts/prune_da3_splat.py` after generation to create a lighter PLY while
-keeping `0000.ply` intact. The default profile removes Gaussians below 1%
-opacity, outside a 3.5 m radius around AprilTag 0, or outside the expanded
-viewing frusta of at least two calibrated cameras:
-
-```powershell
-& C:\Users\EXP_Research\repo\Depth-Anything-3\venv\Scripts\python.exe `
-  scripts\prune_da3_splat.py `
-  captures\multi-phone-splat\splats\<session>\<frame>\gs_ply\0000.ply
-```
-
-The result is `0000.pruned.ply` plus `0000.pruned.json`, which records the
-thresholds and exact reduction. Adjust `--min-opacity`, `--min-views`,
-`--frustum-margin`, or `--max-radius` only after visually comparing the result;
-raising opacity or view count is more aggressive and can remove fine geometry.
-
 Open **Splat Review** and choose an entry labeled `PSEUDO-4D DEMO / DA3 SPLATS PER FRAME`. The review service samples robust PLY bounds, aligns every frame to a shared canonical center/extent, limits residual translation and scale correction to conservative ranges, and applies a forward/backward temporal smoother. The browser retains the operator's orbit/zoom camera, prefetches upcoming frames, and cross-fades consecutive PLY scenes. Play/pause, timeline scrubbing, reset, and free-view remain available.
 
 This is a presentation-oriented pseudo-4D sequence, not a learned deformable 4D representation. It does not modify, train, or replace the official HUST 4DGaussians/HexPlane pipeline shown below it.

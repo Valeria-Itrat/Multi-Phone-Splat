@@ -12,7 +12,6 @@ from .io import write_json
 
 PSNR_PATTERN = re.compile(r"Evaluating\s+(test|train):.*?PSNR\s+([0-9.eE+-]+)")
 TIMELINE_EXPORTER = Path(__file__).resolve().parents[1] / "scripts" / "export_official_4dgs_timeline.py"
-MASKED_TRAINER = Path(__file__).resolve().parents[1] / "scripts" / "train_official_4dgs_masked.py"
 
 
 def _checkpoint_iterations(iterations: int, interval: int) -> list[int]:
@@ -154,20 +153,10 @@ def train_official_4dgs(
     config_path = output_dir / "exp-config.py"
     log_path = output_dir / "training.log"
     _write_config(config_path, int(report["frameCount"]), iterations)
-    masks = report.get("dynamicMasks", {})
-    use_masks = bool(options.get("useDynamicMasks", True) and masks.get("available"))
-    if options.get("requireDynamicMasks", False) and not use_masks:
-        raise RuntimeError("Dynamic masks are required by this preset but are unavailable in the official dataset")
-    trainer = MASKED_TRAINER if use_masks else train_script
     checkpoint_interval = max(100, int(options.get("checkpointInterval", 1000)))
     checkpoint_iterations = _checkpoint_iterations(iterations, checkpoint_interval)
     resume_checkpoint = _latest_checkpoint(model_dir) if options.get("resumeFromCheckpoint", True) else None
-    command = [python, str(trainer)]
-    if use_masks:
-        command.extend([
-            "--repository", str(repository),
-            "--dynamic-mask-weight", str(float(options.get("dynamicMaskWeight", 3.0))),
-        ])
+    command = [python, str(train_script)]
     command.extend([
         "-s", str(dataset_root), "--model_path", str(model_dir),
         "--expname", output_dir.parent.name, "--configs", str(config_path),
@@ -216,13 +205,6 @@ def train_official_4dgs(
         "backend": "hustvl/4DGaussians",
         "mode": "official-hexplane-4dgs",
         "trainingPreset": "official-multipleview-quality",
-        "dynamicMaskSupervision": {
-            "enabled": use_masks,
-            "weight": float(options.get("dynamicMaskWeight", 3.0)) if use_masks else 0.0,
-            "maskedViewCount": masks.get("maskedViewCount", 0),
-            "meanPixelCoverage": masks.get("meanPixelCoverage", 0.0),
-            "adapter": str(MASKED_TRAINER.resolve()) if use_masks else None,
-        },
         "checkpointInterval": checkpoint_interval,
         "resumedFromCheckpoint": str(resume_checkpoint.resolve()) if resume_checkpoint else None,
         "batchSize": 4,

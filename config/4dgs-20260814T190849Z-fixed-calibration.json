@@ -17,7 +17,6 @@
     "repositoryPath": "C:/Users/EXP_Research/repo/4DGaussians",
     "pythonExecutable": "C:/Users/EXP_Research/repo/4DGaussians/.venv/Scripts/python.exe",
     "iterations": 15000,
-    "useDynamicMasks": false,
     "checkpointInterval": 1000,
     "resumeFromCheckpoint": true
   }

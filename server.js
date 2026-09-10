@@ -52,7 +52,6 @@ const DEFAULTS = {
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\OneDrive - Rice University\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
   pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000, charucoBatchPoseCount: 20,
   participantPreview: { ip: '192.168.50.112', enabled: true },
-  human4dPython: 'C:\\Users\\EXP_Research\\repo\\Depth-Anything-3\\venv\\Scripts\\python.exe',
   official4dgsRoot: 'C:\\Users\\EXP_Research\\repo\\4DGaussians',
   official4dgsPython: 'C:\\Users\\EXP_Research\\repo\\4DGaussians\\.venv\\Scripts\\python.exe',
   colorProcessing: cloneColorProcessing(DEFAULT_COLOR_PROCESSING), charuco: { ...DEFAULT_CHARUCO }
@@ -76,11 +75,8 @@ const execFileAsync = promisify(execFile);
 const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
 const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
 const calibrationPipeline = new CalibrationPipeline({ workspaceRoot:ROOT, pythonExecutable:CALIBRATION_PYTHON });
-const HUMAN4D_SCRIPT = path.join(ROOT, 'scripts', 'run_human4d.py');
-const HUMAN4D_CONFIG = path.join(ROOT, 'config', 'human4d-baseline.json');
 const DYNAMIC4D_SCRIPT = path.join(ROOT, 'scripts', 'run_dynamic4d.py');
 const CUDA_RENDER_SCRIPT = path.join(ROOT, 'scripts', 'serve_official_4dgs_renderer.py');
-let human4dProcess = null;
 let dynamic4dProcess = null;
 let cudaRenderer = null;
 let cudaRenderSerial = 0;
@@ -155,7 +151,7 @@ async function terminateProcessTree(child) {
 
 async function stopActiveWorkflows() {
   stopCharucoAutoCapture('stopped');
-  const processes = [human4dProcess, dynamic4dProcess].filter(Boolean);
+  const processes = [dynamic4dProcess].filter(Boolean);
   await Promise.all([captureService.cancel(), ...processes.map(terminateProcessTree)]);
   if (job.state === 'running') {
     job.workflow = job.workflow.map(stage => stage.status === 'running' ? { ...stage, status:'failed' } : stage);
@@ -765,30 +761,6 @@ function runWorkflow(mode, value = {}) {
   }
 }
 
-function human4dRuns() {
-  const root = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'human4d');
-  if (!fs.existsSync(root)) return [];
-  return fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).flatMap(entry => {
-    const manifestPath = path.join(root, entry.name, 'run.json');
-    if (!fs.existsSync(manifestPath)) return [];
-    try {
-      const manifest = readJsonFile(manifestPath);
-      return [{
-        runId: manifest.runId || entry.name,
-        sessionId: manifest.sessionId || null,
-        updatedAt: manifest.updatedAt || null,
-        coordinateFrame: manifest.coordinateFrame || null,
-        stages: manifest.stages || {},
-        workspace: path.dirname(manifestPath)
-      }];
-    } catch { return []; }
-  }).sort((left, right) => new Date(right.updatedAt || 0) - new Date(left.updatedAt || 0));
-}
-
-function human4dState() {
-  return { running: Boolean(human4dProcess), job: job?.mode === 'human4d' ? job : null, runs: human4dRuns() };
-}
-
 function dynamic4dRoot() {
   return path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'dynamic4d');
 }
@@ -952,28 +924,28 @@ function dynamic4dNumber(value, fallback, minimum, maximum) {
 }
 
 function runDynamic4d(value = {}) {
-  if (job.state === 'running' || captureService.running || human4dProcess || dynamic4dProcess) throw new Error('A workflow is already running');
+  if (job.state === 'running' || captureService.running || dynamic4dProcess) throw new Error('A workflow is already running');
   if (!fs.existsSync(DYNAMIC4D_SCRIPT)) throw new Error('Official 4DGaussians pipeline files are missing');
-  const command = ['prepare', 'segment', 'static', 'dynamic', 'export'].includes(value.command) ? value.command : 'audit';
+  const command = ['prepare', 'static', 'dynamic', 'export'].includes(value.command) ? value.command : 'audit';
   const gaussianPython = String(config.official4dgsPython || DEFAULTS.official4dgsPython);
   const utilityPython = fs.existsSync(CALIBRATION_PYTHON)
     ? CALIBRATION_PYTHON
     : String(config.pythonExecutable || DEFAULTS.pythonExecutable);
-  const python = ['segment', 'dynamic', 'export'].includes(command) ? gaussianPython : utilityPython;
+  const python = ['dynamic', 'export'].includes(command) ? gaussianPython : utilityPython;
   const dynamic = resolveSplatInput(value.dynamicSession);
   const calibration = splatCalibrationSummary(value.calibrationSessionId);
   const root = dynamic4dRoot();
   fs.mkdirSync(root, { recursive: true });
   const slug = dynamic.session.session.replace(/[^A-Za-z0-9_-]+/g, '-').slice(0, 54);
-  let runId = ['segment', 'static', 'dynamic', 'export'].includes(command) ? String(value.runId || '').trim() : '';
-  if (!runId && ['segment', 'static', 'dynamic', 'export'].includes(command)) {
+  let runId = ['static', 'dynamic', 'export'].includes(command) ? String(value.runId || '').trim() : '';
+  if (!runId && ['static', 'dynamic', 'export'].includes(command)) {
     const prepared = dynamic4dRuns().find(candidate =>
       candidate.hasDataset && candidate.dynamicSession === dynamic.session.session
     );
     runId = prepared?.runId || '';
   }
   let directory = runId ? path.resolve(root, runId) : null;
-  if (['segment', 'static', 'dynamic', 'export'].includes(command) && (!runId || !directory || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json')))) {
+  if (['static', 'dynamic', 'export'].includes(command) && (!runId || !directory || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json')))) {
     throw new Error('Prepare a calibrated full-scene run before importing or training');
   }
   if (command === 'dynamic') {
@@ -983,10 +955,6 @@ function runDynamic4d(value = {}) {
     if (!quality) throw new Error('Rebuild COLMAP to generate the pre-training quality report');
     if (!quality.trainingRecommended) {
       throw new Error(`COLMAP quality is ${String(quality.status).toUpperCase()}. A filtered initial cloud must pass every geometry check before training.`);
-    }
-    const segmentation = readJsonFile(path.join(directory, 'preprocessed', 'full-scene-dataset.json'))?.dynamicSegmentation;
-    if (segmentation?.status === 'review-required' && !value.qualityOverride) {
-      throw new Error('Dynamic segmentation requires review. Inspect its coverage or explicitly enable TRAIN ANYWAY.');
     }
   }
   if (!runId || !isWithin(root, directory) || !fs.existsSync(path.join(directory, 'run.json'))) {
@@ -1004,17 +972,6 @@ function runDynamic4d(value = {}) {
       .map(cameraId => String(cameraId).toLowerCase())
       .filter(cameraId => /^cam-\d+$/.test(cameraId)))].sort(),
     maximumFrameSpreadMs: dynamic4dNumber(value.maximumFrameSpreadMs, 2, 0.05, 40),
-    dynamicSegmentation: {
-      differenceThreshold: dynamic4dNumber(value.segmentationDifferenceThreshold, 18, 1, 255),
-      flowThreshold: dynamic4dNumber(value.segmentationFlowThreshold, 0.75, 0, 50),
-      minimumComponentArea: Math.round(dynamic4dNumber(value.segmentationMinimumArea, 256, 1, 1000000)),
-      analysisMaxDimension: 640,
-      useSemanticInstances: true,
-      semanticScoreThreshold: 0.7,
-      semanticMotionOverlap: 0.04,
-      morphologyRadius: 3,
-      maximumMeanCoverage: 0.65
-    },
     validationCameraIds: [validationCameraId],
     staticBaseline: {
       frameIndex: canonicalFrameIndex,
@@ -1031,9 +988,6 @@ function runDynamic4d(value = {}) {
       repositoryPath: path.resolve(String(config.official4dgsRoot || DEFAULTS.official4dgsRoot)),
       pythonExecutable: path.resolve(gaussianPython),
       iterations: Math.round(dynamic4dNumber(value.dynamicIterations, 15000, 100, 100000)),
-      useDynamicMasks: true,
-      requireDynamicMasks: Boolean(value.requireDynamicMasks),
-      dynamicMaskWeight: dynamic4dNumber(value.dynamicMaskWeight, 3, 0, 20),
       checkpointInterval: 1000,
       resumeFromCheckpoint: true
     }
@@ -1059,13 +1013,11 @@ function runDynamic4d(value = {}) {
       { id: 'geometry', label: 'Geometry audit', status: 'running' },
       { id: 'synchronization', label: 'Session timing', status: 'pending' },
       { id: 'dataset', label: 'Calibrated full-scene dataset', status: command === 'prepare' ? 'pending' : 'skipped' },
-      { id: 'segmentation', label: 'Generic dynamic-region segmentation', status: command === 'segment' ? 'pending' : 'skipped' },
       { id: 'static', label: 'COLMAP + temporal dataset export', status: command === 'static' ? 'pending' : 'skipped' },
       { id: 'dynamic', label: command === 'export' ? 'Temporal Gaussian PLY export' : 'Official HUST HexPlane training', status: ['dynamic', 'export'].includes(command) ? 'pending' : 'skipped' }
     ]
   });
   if (command === 'static') job.phase = `Triangulating fixed-pose COLMAP dataset from frame ${canonicalFrameIndex}`;
-  if (command === 'segment') job.phase = 'Detecting generic dynamic regions';
   if (command === 'dynamic') job.phase = 'Training official HUST 4DGaussians / HexPlane';
   if (command === 'export') job.phase = 'Exporting temporal Gaussian PLY sequence';
   addLog(`Official 4DGaussians ${command}: ${runId}`);
@@ -1127,152 +1079,13 @@ function runDynamic4d(value = {}) {
     }));
     Object.assign(job, {
       state: succeeded ? 'complete' : 'failed',
-      phase: succeeded ? (command === 'prepare' ? 'Calibrated full-scene dataset ready' : command === 'segment' ? 'Dynamic-region masks ready for review' : command === 'static' ? 'COLMAP temporal dataset ready' : command === 'dynamic' ? 'Official HUST 4DGaussians model ready' : command === 'export' ? 'Temporal Gaussian PLY sequence ready' : 'Dataset audit complete') : 'Official 4DGaussians failed',
+      phase: succeeded ? (command === 'prepare' ? 'Calibrated full-scene dataset ready' : command === 'static' ? 'COLMAP temporal dataset ready' : command === 'dynamic' ? 'Official HUST 4DGaussians model ready' : command === 'export' ? 'Temporal Gaussian PLY sequence ready' : 'Dataset audit complete') : 'Official 4DGaussians failed',
       progress: succeeded ? 100 : job.progress,
       completedAt, exitCode: code,
       failure
     });
   });
   return job;
-}
-
-function human4dSkeletonData(runId) {
-  const run = human4dRuns().find(item => item.runId === runId);
-  if (!run) throw new Error('Human4D run not found');
-  const skeletonPath = path.join(run.workspace, 'skeletons.json');
-  const datasetPath = path.join(run.workspace, 'dataset.json');
-  if (!fs.existsSync(skeletonPath)) throw new Error('This Human4D run has no triangulated skeleton');
-  const skeletons = readJsonFile(skeletonPath);
-  const dataset = fs.existsSync(datasetPath) ? readJsonFile(datasetPath) : {};
-  return {
-    run: { runId: run.runId, sessionId: run.sessionId, updatedAt: run.updatedAt, coordinateFrame: run.coordinateFrame },
-    jointSchema: skeletons.jointSchema || dataset.jointSchema || 'coco17',
-    coordinateFrame: skeletons.coordinateFrame || dataset.coordinateFrame || run.coordinateFrame,
-    metrics: skeletons.metrics || {},
-    cameras: dataset.cameras || {},
-    frames: skeletons.frames || []
-  };
-}
-
-function human4dBodyMetadata(runId) {
-  const run = human4dRuns().find(item => item.runId === runId);
-  if (!run) throw new Error('Human4D run not found');
-  const metadataPath = path.join(run.workspace, 'body', 'mesh.json');
-  if (!fs.existsSync(metadataPath)) throw new Error('This Human4D run has no fitted body mesh');
-  return { run: { runId: run.runId, sessionId: run.sessionId }, ...readJsonFile(metadataPath) };
-}
-
-function serveHuman4dBodyFile(url, res) {
-  const run = human4dRuns().find(item => item.runId === url.searchParams.get('run'));
-  if (!run) throw new Error('Human4D run not found');
-  const metadata = human4dBodyMetadata(run.runId);
-  const requested = String(url.searchParams.get('file') || '');
-  const allowed = new Set([metadata.faces, ...metadata.frames.map(frame => frame.file)]);
-  if (!allowed.has(requested)) throw new Error('Invalid Human4D body asset');
-  const bodyRoot = path.resolve(run.workspace, 'body');
-  const filename = path.resolve(bodyRoot, requested);
-  if (!filename.startsWith(bodyRoot + path.sep) || !fs.existsSync(filename)) throw new Error('Human4D body asset not found');
-  res.writeHead(200, {
-    'Content-Type': 'application/octet-stream',
-    'Content-Length': fs.statSync(filename).size,
-    'Cache-Control': 'private, max-age=86400'
-  });
-  fs.createReadStream(filename).pipe(res);
-}
-
-function launchHuman4dProcess({ python, args, runId, session, stages, calibration, workspacePath }) {
-  job = createJob('human4d');
-  Object.assign(job, {
-    phase: 'Starting Human4D pipeline', progress: 2, session, runId, calibration,
-    workflow: stages.map((stage, index) => ({ id: stage, label: stage === 'body' ? 'Articulated body' : stage[0].toUpperCase() + stage.slice(1), status: index === 0 ? 'running' : 'pending' }))
-  });
-  addLog(`Human4D workspace: ${workspacePath}`);
-  const child = spawn(python, args, { cwd: ROOT, windowsHide: true });
-  human4dProcess = child;
-  let stdoutBuffer = '';
-  const consumeLine = line => {
-    const text = String(line).trim();
-    if (!text) return;
-    addLog(text);
-    try {
-      const event = JSON.parse(text);
-      if (event.event === 'stageStarted') {
-        job.phase = `Human4D: ${event.stage}`;
-        job.workflow = job.workflow.map(stage => ({ ...stage, status: stage.id === event.stage ? 'running' : stage.status }));
-      } else if (event.event === 'stageCompleted') {
-        job.workflow = job.workflow.map(stage => ({ ...stage, status: stage.id === event.stage ? 'complete' : stage.status }));
-        job.progress = Math.round((job.workflow.filter(stage => stage.status === 'complete').length / job.workflow.length) * 95);
-        job.human4dMetrics = { ...(job.human4dMetrics || {}), [event.stage]: event };
-      }
-    } catch {}
-  };
-  child.stdout.on('data', chunk => {
-    stdoutBuffer += String(chunk);
-    const lines = stdoutBuffer.split(/\r?\n/);
-    stdoutBuffer = lines.pop() || '';
-    lines.forEach(consumeLine);
-  });
-  child.stderr.on('data', chunk => String(chunk).split(/\r?\n/).forEach(consumeLine));
-  child.on('close', code => {
-    if (stdoutBuffer) consumeLine(stdoutBuffer);
-    human4dProcess = null;
-    const succeeded = code === 0;
-    if (!succeeded) job.workflow = job.workflow.map(stage => stage.status === 'running' ? { ...stage, status: 'failed' } : stage);
-    Object.assign(job, {
-      state: succeeded ? 'complete' : 'failed',
-      phase: succeeded ? 'Human4D stages complete' : 'Human4D pipeline failed',
-      progress: succeeded ? 100 : job.progress,
-      completedAt: new Date().toISOString(), exitCode: code,
-      failure: succeeded ? null : `Human4D exited with code ${code}`
-    });
-  });
-  return job;
-}
-
-function runHuman4dBody(value = {}) {
-  if (job.state === 'running' || captureService.running || human4dProcess) throw new Error('A workflow is already running');
-  const run = human4dRuns().find(item => item.runId === value.runId);
-  if (!run) throw new Error('Select a triangulated Human4D run');
-  if (!fs.existsSync(path.join(run.workspace, 'skeletons.json'))) throw new Error('The selected run has no triangulated skeleton');
-  const python = path.resolve(String(config.human4dPython || DEFAULTS.human4dPython));
-  if (!fs.existsSync(python)) throw new Error(`Human4D CUDA Python was not found: ${python}`);
-  const args = [HUMAN4D_SCRIPT, '--workspace', run.workspace, '--config', HUMAN4D_CONFIG, '--stage', 'body'];
-  return launchHuman4dProcess({
-    python, args, runId: run.runId, session: run.sessionId, stages: ['body'],
-    calibration: { mode: 'calibrated', summaryPath: readJsonFile(path.join(run.workspace, 'run.json')).calibrationSummary },
-    workspacePath: run.workspace
-  });
-}
-
-function runHuman4d(value = {}) {
-  if (job.state === 'running' || captureService.running || human4dProcess) throw new Error('A workflow is already running');
-  if (!fs.existsSync(HUMAN4D_SCRIPT) || !fs.existsSync(HUMAN4D_CONFIG)) throw new Error('Human4D pipeline files are missing');
-  const python = path.resolve(String(config.human4dPython || DEFAULTS.human4dPython));
-  if (!fs.existsSync(python)) throw new Error(`Human4D CUDA Python was not found: ${python}`);
-  const input = resolveSplatInput(value.frameSession);
-  const calibration = splatCalibrationSummary(value.calibrationSessionId);
-  const stages = Array.isArray(value.stages) && value.stages.length ? value.stages : ['prepare', 'perception', 'triangulate'];
-  const allowedStages = new Set(['prepare', 'perception', 'triangulate', 'body', 'gaussians']);
-  if (stages.some(stage => !allowedStages.has(stage))) throw new Error('Invalid Human4D stage selection');
-  const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'human4d');
-  const runId = `human4d-${input.session.session}-${new Date().toISOString().replace(/[-:.]/g, '')}`;
-  const args = [
-    HUMAN4D_SCRIPT,
-    '--capture-manifest', path.join(input.sessionPath, 'frame-manifest.json'),
-    '--calibration-summary', calibration.summaryPath,
-    '--output-root', outputRoot,
-    '--config', HUMAN4D_CONFIG,
-    '--run-id', runId,
-    '--frame-start', String(Math.max(0, Number(value.frameStart) || 0)),
-    '--frame-stride', String(Math.max(1, Number(value.frameStride) || 1))
-  ];
-  if (value.frameCount != null && Number(value.frameCount) > 0) args.push('--frame-count', String(Math.trunc(Number(value.frameCount))));
-  for (const stage of stages) args.push('--stage', stage);
-  return launchHuman4dProcess({
-    python, args, runId, session: input.session.session, stages,
-    calibration: { mode: 'calibrated', sessionId: value.calibrationSessionId, summaryPath: calibration.summaryPath },
-    workspacePath: path.join(outputRoot, runId)
-  });
 }
 
 function charucoState() {
@@ -1953,11 +1766,7 @@ function playbackFrames(requestedSession) {
     const manifest = playbackManifest(sourceSession);
     const manifestFrames = Array.isArray(manifest?.frames) ? manifest.frames : manifest?.frames ? [manifest.frames] : [];
     const manifestByFolder = new Map(manifestFrames.map((frame, index) => [frame.folder, { ...frame, index }]));
-    const splatForFolder = folder => {
-      const directory = path.join(sessionRoot, folder, 'gs_ply');
-      const pruned = path.join(directory, '0000.distance-pruned.ply');
-      return fs.existsSync(pruned) ? pruned : path.join(directory, '0000.ply');
-    };
+    const splatForFolder = folder => path.join(sessionRoot, folder, 'gs_ply', '0000.ply');
     const folders = fs.readdirSync(sessionRoot, { withFileTypes:true })
       .filter(entry => entry.isDirectory() && fs.existsSync(path.join(sessionRoot, entry.name, 'gs_ply', '0000.ply')))
       .map(entry => entry.name)
@@ -1975,7 +1784,7 @@ function playbackFrames(requestedSession) {
       const target = splatForFolder(frame.folder);
       const relativeFile = path.relative(path.join(sessionRoot, frame.folder), target).replaceAll('\\','/');
       const query = new URLSearchParams({ session:sourceSession, frame:frame.folder, file:relativeFile, v:String(Math.trunc(fs.statSync(target).mtimeMs)) }).toString();
-      return { ...frame, format:'ply', viewerMode:'pseudo4d', pruning:path.basename(target)==='0000.distance-pruned.ply'?'distance-radius-1.5':null, url:`/api/splat-file?${query}` };
+      return { ...frame, format:'ply', viewerMode:'pseudo4d', url:`/api/splat-file?${query}` };
     });
     const previewPath = path.join(sessionRoot, 'da3-preview.mp4');
     const previewMetadata = readJsonFile(path.join(sessionRoot, 'da3-preview.json'));
@@ -2125,23 +1934,6 @@ function serveDynamic4dStaticFile(url, res) {
   res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
   fs.createReadStream(target).pipe(res);
 }
-function serveDynamic4dMaskReviewFile(url, res) {
-  const run = dynamic4dRun(url.searchParams.get('run'));
-  if (!run.datasetPath) return json(res,404,{error:'Prepared dataset not found'});
-  const dataset = readJsonFile(run.datasetPath);
-  const frameIndex = Number(url.searchParams.get('frame'));
-  const cameraId = String(url.searchParams.get('camera') || '').toLowerCase();
-  const frame = (dataset.frames || []).find(item => Number(item.frameIndex) === frameIndex);
-  const view = frame?.views?.find(item => String(item.cameraId).toLowerCase() === cameraId);
-  const kind = url.searchParams.get('kind') === 'mask' ? 'mask' : 'image';
-  const target = view ? path.resolve(kind === 'mask' ? String(view.dynamicMask || '') : String(view.image || '')) : null;
-  const ext = target ? path.extname(target).toLowerCase() : '';
-  if (!target || !isWithin(run.directory, target) || !['.jpg','.jpeg','.png','.webp'].includes(ext) || !fs.existsSync(target)) {
-    return json(res,404,{error:`Dynamic review ${kind} not found`});
-  }
-  res.writeHead(200, {'Content-Type':types[ext] || 'application/octet-stream','Cache-Control':'private, max-age=60'});
-  fs.createReadStream(target).pipe(res);
-}
 function colmapDiagnostic(runId) {
   const run = dynamic4dRun(runId);
   if (!run.hasStatic) throw new Error('COLMAP initialization not found');
@@ -2228,17 +2020,10 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions(url.searchParams.get('session')));
-    if (url.pathname === '/api/human4d' && req.method === 'GET') return json(res,200,human4dState());
-    if (url.pathname === '/api/human4d/skeletons' && req.method === 'GET') return json(res,200,human4dSkeletonData(url.searchParams.get('run')));
-    if (url.pathname === '/api/human4d/body' && req.method === 'POST') return json(res,202,runHuman4dBody(await body(req)));
-    if (url.pathname === '/api/human4d/body-metadata' && req.method === 'GET') return json(res,200,human4dBodyMetadata(url.searchParams.get('run')));
-    if (url.pathname === '/api/human4d/body-file' && req.method === 'GET') return serveHuman4dBodyFile(url,res);
-    if (url.pathname === '/api/human4d/run' && req.method === 'POST') return json(res,202,runHuman4d(await body(req)));
     if (url.pathname === '/api/dynamic4d' && req.method === 'GET') return json(res,200,dynamic4dState());
     if (url.pathname === '/api/dynamic4d/run' && req.method === 'GET') return json(res,200,dynamic4dRunData(url.searchParams.get('run')));
     if (url.pathname === '/api/dynamic4d/run' && req.method === 'POST') return json(res,202,runDynamic4d(await body(req)));
     if (url.pathname === '/api/dynamic4d/static-file' && req.method === 'GET') return serveDynamic4dStaticFile(url,res);
-    if (url.pathname === '/api/dynamic4d/mask-review-file' && req.method === 'GET') return serveDynamic4dMaskReviewFile(url,res);
     if (url.pathname === '/api/dynamic4d/colmap-diagnostic' && req.method === 'GET') return json(res,200,colmapDiagnostic(url.searchParams.get('run')));
     if (url.pathname === '/api/dynamic4d/dynamic-file' && req.method === 'GET') return serveDynamic4dDynamicFile(url,res);
     if (url.pathname === '/api/dynamic4d/cuda-info' && req.method === 'GET') {
