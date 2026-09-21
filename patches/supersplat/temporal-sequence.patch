@@ -1,0 +1,133 @@
+diff --git a/src/file-handler.ts b/src/file-handler.ts
+index e2ed257..7094610 100644
+--- a/src/file-handler.ts
++++ b/src/file-handler.ts
+@@ -336,8 +336,11 @@ const initFileHandler = (scene: Scene, events: Events, dropTarget: HTMLElement)
+ 
+         if (isPlySequence(filenames)) {
+             // handle ply sequence
+-            events.fire('sequence.setPlyFrames', files.map(f => f.contents));
+-            events.fire('timeline.frame', 0);
++            events.fire('sequence.setPlyFrames', files.map(f => f.contents ?? {
++                filename: f.filename,
++                url: f.url
++            }));
++            events.fire('timeline.setFrame', 0);
+         } else if (isSog(filenames) || isLcc(filenames)) {
+             const model = await importSplatModel(files, animationFrame);
+             if (model) result.push(model);
+diff --git a/src/main.ts b/src/main.ts
+index 091d65b..b996cc7 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -283,19 +283,25 @@ const main = async () => {
+     // load async models
+     scene.start();
+ 
+-    // handle load params
+-    const loadList = url.searchParams.getAll('load');
+-    const filenameList = url.searchParams.getAll('filename');
+-    for (const [i, value] of loadList.entries()) {
+-        const decoded = decodeURIComponent(value);
+-        const filename = i < filenameList.length ?
+-            decodeURIComponent(filenameList[i]) :
+-            decoded.split('/').pop();
+-
+-        await events.invoke('import', [{
+-            filename,
+-            url: decoded
+-        }]);
++    // A host application can provide a compact manifest for a PLY sequence.
++    const sequenceManifest = url.searchParams.get('sequence');
++    if (sequenceManifest) {
++        const response = await fetch(decodeURIComponent(sequenceManifest));
++        if (!response.ok) throw new Error(`Unable to load sequence manifest: ${response.status}`);
++        const manifest = await response.json();
++        await events.invoke('import', manifest.files);
++    } else {
++        // handle load params
++        const loadList = url.searchParams.getAll('load');
++        const filenameList = url.searchParams.getAll('filename');
++        const files = loadList.map((value, i) => {
++            const decoded = decodeURIComponent(value);
++            return {
++                filename: i < filenameList.length ? decodeURIComponent(filenameList[i]) : decoded.split('/').pop(),
++                url: decoded
++            };
++        });
++        if (files.length > 0) await events.invoke('import', files);
+     }
+ 
+ 
+diff --git a/src/sequence.ts b/src/sequence.ts
+index b45efeb..063b4ce 100644
+--- a/src/sequence.ts
++++ b/src/sequence.ts
+@@ -20,16 +20,19 @@ interface FrameSource {
+ }
+ 
+ // PLY sequence: a set of frameNNNN.ply files, sorted by trailing frame number.
++type PlyFrame = File | { filename: string; url: string };
++
+ class PlyFrameSource implements FrameSource {
+-    private files: File[];
++    private files: PlyFrame[];
+     private scene: Scene;
+ 
+-    constructor(files: File[], scene: Scene) {
++    constructor(files: PlyFrame[], scene: Scene) {
+         this.scene = scene;
+ 
+         // eslint-disable-next-line regexp/no-super-linear-backtracking
+         const regex = /(.*?)(\d+)(?:\.compressed)?\.ply$/;
+-        const key = (f: File) => f.name?.toLowerCase().match(regex)?.[2];
++        const name = (f: PlyFrame) => f instanceof File ? f.name : f.filename;
++        const key = (f: PlyFrame) => name(f)?.toLowerCase().match(regex)?.[2];
+         this.files = files.slice().sort((a, b) => {
+             const av = key(a);
+             const bv = key(b);
+@@ -42,14 +45,18 @@ class PlyFrameSource implements FrameSource {
+     }
+ 
+     async getFrame(index: number): Promise<FrameData> {
+-        const file = this.files[index];
++        const frame = this.files[index];
++        const filename = frame instanceof File ? frame.name : frame.filename;
++        const file = frame instanceof File ? frame : new File([
++            await (await fetch(frame.url)).blob()
++        ], filename);
+         const fileSystem = new MappedReadFileSystem();
+-        fileSystem.addFile(file.name, file);
++        fileSystem.addFile(filename, file);
+ 
+         // skipReorder: animation frames prioritise load speed over morton ordering
+-        const { source, transform } = await loadSplatSource(file.name, fileSystem, true);
++        const { source, transform } = await loadSplatSource(filename, fileSystem, true);
+         const resource = await EditorSplatResource.create(this.scene.graphicsDevice, source);
+-        const asset = this.scene.assetLoader.createGSplatAsset(resource, file.name);
++        const asset = this.scene.assetLoader.createGSplatAsset(resource, filename);
+         return { asset, rotation: transform.rotation };
+     }
+ 
+@@ -103,7 +110,7 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
+             splat = null;
+         }
+ 
+-        events.fire('timeline.frames', source.frameCount);
++        events.fire('timeline.setFrames', source.frameCount);
+     };
+ 
+     const setFrame = async (frame: number) => {
+@@ -149,8 +156,11 @@ const registerSequenceEvents = (events: Events, scene: Scene) => {
+         }
+     };
+ 
+-    events.on('sequence.setPlyFrames', (files: File[]) => {
++    events.on('sequence.setPlyFrames', (files: PlyFrame[]) => {
+         setSource(new PlyFrameSource(files, scene));
++        // Loading a new sequence must populate the persistent splat even when
++        // the global timeline was already positioned at frame zero.
++        void setFrame(0);
+     });
+ 
+     events.on('timeline.frame', async (frame: number) => {

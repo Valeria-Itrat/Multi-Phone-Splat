@@ -6,8 +6,8 @@
   <title>Synced Splat Control | Rice EXP LAB</title>
   <link rel="stylesheet" href="/styles.css?v=0.2.8">
   <link rel="stylesheet" href="/gateway.css?v=0.4">
-  <link rel="stylesheet" href="/controls.css?v=0.2.2">
-  <link rel="stylesheet" href="/viewer.css?v=0.1.1">
+  <link rel="stylesheet" href="/controls.css?v=0.2.8">
+  <link rel="stylesheet" href="/viewer.css?v=0.1.2">
 </head>
 <body>
   <header class="topbar">
@@ -144,13 +144,28 @@
               <div class="calibration-form">
                 <label>TRANSFERRED SESSION<select id="calibrationSessionSelect"></select></label>
                 <label>COORDINATE FRAME<input id="calibrationWorldOrigin" value="CAM-1 / REFERENCE CAMERA" readonly></label>
+                <label>EXECUTION MODE<select id="calibrationExecutionMode" aria-label="Execution mode"><option value="all">AUTOMATIC</option><option value="step">STEP BY STEP</option></select></label>
               </div>
-              <div class="calibration-run-actions"><button class="primary-action" id="runCalibrationBtn">GENERATE CALIBRATION PROFILE</button></div>
-              <div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div>
+              <p class="calibration-mode-help" id="calibrationModeHelp">Run all six stages and obtain the final calibration profile.</p>
+              <div class="calibration-run-actions">
+                <button class="primary-action" id="runCalibrationBtn">RUN ALL STAGES</button>
+                <button class="secondary-action" id="restartCalibrationBtn" hidden>RESTART FROM IMAGE AUDIT</button>
+              </div>
+              <p class="calibration-phase" id="calibrationPhase" role="status" aria-live="polite">Select a transferred session.</p>
+              <div id="calibrationStageReview" hidden>
+                <div class="calibration-stage-list" id="calibrationStages" aria-label="Calibration stages"></div>
+              </div>
             </section>
             <section class="tool-panel">
+              <div id="calibrationStageResultPanel" hidden>
+                <div class="panel-heading"><div><span>STAGE RESULTS</span><h2 id="calibrationStageTitle">Image geometry audit</h2></div><b id="calibrationStageState">PENDING</b></div>
+                <div class="calibration-stage-result" id="calibrationStageResult"><p class="empty-state">Run the first stage to inspect its results.</p></div>
+              </div>
+              <div id="calibrationFinalResultPanel">
               <div class="panel-heading"><div><span>PER-CAMERA QUALITY</span><h2>Geometric solution</h2></div><b id="calibrationCameraSolved">0 / 0</b></div>
               <div class="calibration-quality-list" id="calibrationCameraQuality"><p class="empty-state">Run calibration to inspect camera coverage and reprojection error.</p></div>
+              <details class="calibration-output-details"><summary>OUTPUT FILES</summary><div class="calibration-output-list" id="calibrationOutputs"><p class="empty-state">Select a transferred session.</p></div></details>
+              </div>
             </section>
           </div>
         </div>
@@ -226,6 +241,7 @@
           <div><span class="kicker">TRANSFERRED FRAME DATA</span><h1>Frame review</h1></div>
           <div class="review-session-tools">
             <label>CAPTURE SESSION<select id="reviewSessionSelect" aria-label="Capture session"></select></label>
+            <label>FRAME ORIENTATION<select id="reviewOrientation" aria-label="Frame orientation"><option value="landscape">LANDSCAPE / ORIGINAL</option><option value="portrait-cw">PORTRAIT / 90° RIGHT</option><option value="portrait-ccw">PORTRAIT / 90° LEFT</option></select></label>
             <button class="secondary-button" id="refreshReview">REFRESH</button>
           </div>
         </div>
@@ -304,65 +320,40 @@
 
       <section id="splatGen" class="view">
         <div class="view-heading">
-          <div><span class="kicker">OFFICIAL RECONSTRUCTION WORKFLOW</span><h1>4DGS generation</h1></div>
-          <span class="view-context" id="jobState">IDLE</span>
+          <div><span class="kicker">OFFICIAL 3DGS / 4DGS</span><h1>Splat generation</h1></div>
+          <div class="compact-actions"><button id="refreshDynamic4d">REFRESH</button><span class="view-context" id="jobState">IDLE</span></div>
         </div>
-        <section class="dynamic4d-panel">
-          <header class="dynamic4d-heading">
-            <div><span>OFFICIAL CALIBRATED PIPELINE</span><strong>HUST 4DGaussians / HexPlane</strong></div>
-            <b id="dynamic4dState">READY</b>
-          </header>
+        <section class="dynamic4d-panel splat-generation-form" aria-label="Splat generation options">
           <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>01</span><strong>Prepare calibrated sequence</strong></div><div class="compact-actions"><button id="refreshDynamic4d" title="Reload sessions and results">REFRESH</button><button id="prepareDynamic4d" class="primary-action" title="Undistort and organize all synchronized full-scene images">PREPARE DATASET</button></div></header>
-            <div class="workflow-field-grid dynamic-source-grid">
-              <label><span class="field-name">CAPTURE SESSION<span class="field-help" tabindex="0" data-tooltip="Synchronized recording used for full-scene 4DGS training.">?</span></span><select id="dynamic4dDynamicSession"></select></label>
-              <label><span class="field-name">CALIBRATION PROFILE<span class="field-help" tabindex="0" data-tooltip="Fixed intrinsics and tag0 camera poses supplied directly to the Gaussian renderer.">?</span></span><select id="dynamic4dCalibration"></select></label>
-              <label><span class="field-name">MAX SYNC SPREAD<span class="field-help" tabindex="0" data-tooltip="Frames exceeding this calibrated camera timing spread are excluded.">?</span></span><span class="unit-input"><input id="dynamic4dSyncLimit" type="number" min="0.05" max="40" step="0.05" value="2"><i>ms</i></span></label>
-            </div>
-            <div class="dynamic4d-camera-filter">
-              <div><span class="field-name">CAMERAS INCLUDED<span class="field-help" tabindex="0" data-tooltip="Exclude failed cameras before preparing the full-scene dataset.">?</span></span><b id="dynamic4dIncludedCameraCount">0 INCLUDED</b></div>
-              <div id="dynamic4dCameraSelection" class="dynamic4d-camera-options"></div>
-            </div>
-          </section>
-          <div class="dynamic4d-run-selector">
-            <label><span class="field-name">PREPARED RUN<span class="field-help" tabindex="0" data-tooltip="Run created by Prepare Dataset. Select one to build COLMAP, train, export, or review its results.">?</span></span><select id="dynamic4dRunSelect" disabled><option value="">NO PREPARED RUN</option></select></label>
-          </div>
-          <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>02</span><strong>Build calibrated COLMAP dataset</strong></div><div class="compact-actions"><button id="initializeDynamic4dCanonical" class="primary-action" title="Export COLMAP cameras, synchronized images, temporal metadata, and the initial point cloud">BUILD COLMAP DATASET</button></div></header>
-            <div class="workflow-field-grid geometry-field-grid">
-              <label><span class="field-name">TRIANGULATION FRAME<span class="field-help" tabindex="0" data-tooltip="Synchronized timestamp used for COLMAP feature matching and triangulation while calibrated camera poses remain fixed.">?</span></span><input id="dynamic4dCanonicalFrame" type="number" min="0" step="1" value="0"></label>
-              <label><span class="field-name">MINIMUM RELIABLE POINTS<span class="field-help" tabindex="0" data-tooltip="Accept the initial cloud only after at least this many filtered points have tracks in 3+ cameras, low reprojection error, and robust spatial support.">?</span></span><input id="dynamic4dMinimumPoints" type="number" min="100" max="100000" step="100" value="500"></label>
-              <label><span class="field-name">COLMAP CAMERA POSES<span class="field-help" tabindex="0" data-tooltip="Keep calibrated poses fixed, or refine only extrinsics from calibrated initialization while intrinsics remain fixed.">?</span></span><select id="dynamic4dColmapPoseMode"><option value="refine">CALIBRATED / REFINE EXTRINSICS</option><option value="fixed">CALIBRATED / FIXED</option></select></label>
-              <label><span class="field-name">REFERENCE CAMERA<span class="field-help" tabindex="0" data-tooltip="Camera used for temporal previews and evaluation renders. It remains in training unless the holdout option is enabled.">?</span></span><select id="dynamic4dValidationCamera"><option value="cam-10">CAM-10</option></select></label>
-              <label><span class="field-name">IMAGE RESOLUTION<span class="field-help" tabindex="0" data-tooltip="Image reduction applied during COLMAP export. Start at 4X; use 2X for the quality run.">?</span></span><select id="dynamic4dDownscale"><option value="4">4X / TEST</option><option value="2">2X / QUALITY</option><option value="1">1X / FULL</option></select></label>
-              <label class="dynamic4d-holdout-toggle"><span class="field-name">VALIDATION SPLIT<span class="field-help" tabindex="0" data-tooltip="Exclude the reference camera from optimization for an unbiased viewpoint metric. Leave off when every selected viewpoint is needed for reconstruction quality.">?</span></span><span><input id="dynamic4dHoldOutValidation" type="checkbox"><i>RESERVE REFERENCE CAMERA</i></span></label>
-            </div>
-            <section id="dynamic4dColmapQuality" class="colmap-quality" hidden>
-              <header><div><span>PRE-TRAINING QUALITY GATE</span><strong id="dynamic4dQualityVerdict">NOT EVALUATED</strong></div><p id="dynamic4dQualitySummary"></p></header>
-              <div id="dynamic4dQualityChecks" class="colmap-quality-checks"></div>
-              <details open><summary>PER-CAMERA REPROJECTION AND COVERAGE</summary><div class="colmap-table-wrap"><table><thead><tr><th>CAMERA</th><th>POINTS</th><th>MEDIAN</th><th>P95</th><th>&lt;4 PX</th><th>COVERAGE</th><th>BEHIND</th></tr></thead><tbody id="dynamic4dCameraMetrics"></tbody></table></div></details>
-              <details><summary>CAMERA-PAIR CONNECTIVITY AND TRIANGULATION</summary><div class="colmap-table-wrap"><table><thead><tr><th>PAIR</th><th>SHARED POINTS</th><th>MEDIAN ANGLE</th><th>P10 ANGLE</th><th>STATUS</th></tr></thead><tbody id="dynamic4dPairMetrics"></tbody></table></div></details>
-              <p class="colmap-quality-note">Temporal capture timing is reported separately above. Held-out PSNR, SSIM and LPIPS become available only after training; they cannot validate COLMAP before optimization.</p>
-            </section>
+            <header class="dynamic4d-step-head"><div><span>01</span><strong>Choose dataset</strong></div></header>
+            <label><span class="field-name">DATASET</span><select id="dynamic4dDynamicSession" aria-describedby="splatDatasetHint"></select></label>
+            <p id="splatDatasetHint" class="splat-generation-hint">Select a transferred capture dataset.</p>
+            <fieldset id="splatGenerationCameras" class="splat-generation-cameras" aria-describedby="splatCameraHint">
+              <legend>CAMERAS TO INCLUDE</legend>
+              <div class="splat-camera-toolbar"><span id="splatCameraCount" aria-live="polite"></span><button id="splatSelectAllCameras" type="button">SELECT ALL</button></div>
+              <div id="splatGenerationCameraChoices" class="splat-camera-choices"></div>
+              <p id="splatCameraHint">Selected cameras are used for geometry and training. Keep at least three views per frame.</p>
+            </fieldset>
           </section>
           <section class="dynamic4d-step">
-            <header class="dynamic4d-step-head"><div><span>03</span><strong>Train and export temporal HexPlane model</strong></div><div class="compact-actions"><button id="exportDynamic4dTimeline" title="Retry only the temporal PLY export from an already trained model">EXPORT TIMELINE</button><button id="trainDynamic4d" class="primary-action" title="Train the official model and export one deformable Gaussian PLY for every timestamp">TRAIN OFFICIAL 4DGS + EXPORT</button></div></header>
-            <div class="workflow-field-grid temporal-field-grid">
-              <label><span class="field-name">FINE ITERATIONS<span class="field-help" tabindex="0" data-tooltip="Official fine-stage optimization steps. A shorter coarse stage runs first.">?</span></span><input id="dynamic4dIterations" type="number" min="100" max="100000" step="1000" value="15000"></label>
-              <label><span class="field-name">IMPLEMENTATION<span class="field-help" tabindex="0" data-tooltip="Official CVPR 2024 repository with its HexPlane model and CUDA rasterizer.">?</span></span><input value="hustvl/4DGaussians" disabled></label>
-              <label class="dynamic4d-holdout-toggle"><span class="field-name">QUALITY OVERRIDE<span class="field-help" tabindex="0" data-tooltip="Allow training a REJECTED COLMAP dataset for diagnostics. WARNING datasets can train normally.">?</span></span><span><input id="dynamic4dQualityOverride" type="checkbox"><i>TRAIN ANYWAY</i></span></label>
+            <header class="dynamic4d-step-head"><div><span>02</span><strong>Choose camera geometry</strong></div></header>
+            <div class="splat-generation-fields">
+              <label><span class="field-name">CAMERA SOURCE</span><select id="splatGeometrySource"><option value="colmap">COLMAP</option><option value="calibration">CALIBRATION PROFILE</option></select></label>
+              <label id="splatCalibrationField" hidden><span class="field-name">CALIBRATION PROFILE</span><select id="dynamic4dCalibration"></select></label>
             </div>
+            <p id="splatGeometryHint" class="splat-generation-hint">COLMAP estimates the fixed camera rig from the dataset.</p>
           </section>
-          <div class="dynamic4d-readouts">
-            <div><span>CAMERA GEOMETRY</span><b id="dynamic4dGeometry">NOT PREPARED</b></div>
-            <div><span>SEQUENCE TIMING</span><b id="dynamic4dDynamicSync">NOT PREPARED</b></div>
-            <div><span>FULL-SCENE DATASET</span><b id="dynamic4dDatasetStatus">NOT PREPARED</b></div>
-            <div><span>COLMAP + TIME DATASET</span><b id="dynamic4dStaticStatus">NOT EXPORTED</b></div>
-            <div><span>OFFICIAL HEXPLANE MODEL</span><b id="dynamic4dDynamicStatus">NOT TRAINED</b></div>
-          </div>
+          <section class="dynamic4d-step">
+            <header class="dynamic4d-step-head"><div><span>03</span><strong>Choose model</strong></div></header>
+            <div class="splat-generation-fields">
+              <label><span class="field-name">TRAINING</span><select id="splatTrainingModel"><option value="3dgs">OFFICIAL 3DGS / ONE FRAME</option><option value="4dgs">OFFICIAL 4DGS / ALL FRAMES</option></select></label>
+              <label id="splatTrainingFrameField"><span class="field-name">FRAME</span><select id="splatTrainingFrame"></select></label>
+            </div>
+            <p id="splatTrainingHint" class="splat-generation-hint">Train one 3D Gaussian splat using the selected cameras in one frame.</p>
+          </section>
+          <footer class="splat-generation-actions"><div><b id="dynamic4dState" role="status">READY</b><p id="splatGenerationStatus" class="splat-generation-hint"></p><p id="splatOutputHint" class="splat-generation-hint">Each training creates a separate output folder, including repeat runs on the same dataset.</p></div><button id="trainDynamic4d" class="primary-action">TRAIN OFFICIAL 3DGS</button></footer>
         </section>
-        <div class="pipeline" id="pipeline"></div>
-        <section class="console"><div class="console-head"><span>LIVE PROCESS LOG</span><span>OFFICIAL HUST 4DGAUSSIANS</span></div><pre id="logs">Ready for calibrated 4DGS workflow.</pre></section>
+        <details class="splat-generation-log"><summary>PROCESS LOG</summary><div class="pipeline" id="pipeline"></div><section class="console"><pre id="logs">Ready for splat generation.</pre></section></details>
       </section>
 
       <section id="splatReview" class="view">
@@ -377,8 +368,9 @@
           </div>
         </div>
         <div id="pseudo4dNotice" class="pseudo4d-notice hidden"><b>PSEUDO-4D DEMO</b><span>Independent DA3 Gaussian splat per frame. Canonically aligned and temporally stabilized for review; this is not the official 4DGaussians model.</span></div>
-        <div class="player">
+        <div id="splatPlayer" class="player">
           <div id="splatCanvas" class="splat-canvas-host"></div>
+          <iframe id="superSplatFrame" class="supersplat-frame hidden" title="Embedded SuperSplat editor" allow="fullscreen"></iframe>
           <div class="player-top"><span id="playbackScene">NO SPLAT LOADED</span><span id="playbackStatus">WAITING FOR OUTPUT</span></div>
           <div class="viewer-empty" id="viewerEmpty">SELECT OR GENERATE A SPLAT SESSION</div>
           <div class="hint">DRAG TO ORBIT / SCROLL TO ZOOM</div>
@@ -405,6 +397,7 @@
           <label class="wide">SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
           <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
           <label>JPEG QUALITY<input id="jpegQualityInput" type="number" min="1" max="100" value="90"></label>
+          <label class="wide">PHASE STAGGER PER PHONE (MS)<input id="phaseStaggerMsInput" type="number" min="0" max="1000" step="any" value="0" aria-describedby="phaseStaggerHint"><small id="phaseStaggerHint">0 ms: simultaneous capture.</small></label>
           <label>CAMERA<select id="cameraFacing"><option value="rear">REAR</option><option value="front">FRONT</option></select></label>
           <label>FORMAT<select id="captureKind"><option value="yuv-jpeg">SYNC JPEG</option></select></label>
         </div>
@@ -495,6 +488,8 @@
           <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
           <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
           <label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label>
+          <label class="wide">OFFICIAL 3DGS ROOT<input id="official3dgsRoot" placeholder="C:\path\to\gaussian-splatting"></label>
+          <label class="wide">OFFICIAL 3DGS PYTHON<input id="official3dgsPython" placeholder="C:\path\to\gaussian-splatting\.venv\Scripts\python.exe"></label>
           <label class="wide">OFFICIAL 4DGAUSSIANS ROOT<input id="official4dgsRoot" placeholder="C:\path\to\4DGaussians"></label>
           <label class="wide">OFFICIAL 4DGAUSSIANS PYTHON<input id="official4dgsPython" placeholder="C:\path\to\4DGaussians\.venv\Scripts\python.exe"></label>
           <label>ADB EXECUTABLE<input id="adbExecutable" placeholder="adb"></label>
@@ -602,6 +597,7 @@
   <script src="/da3-review.js?v=0.1.0"></script>
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
-  <script src="/app.js?v=0.2.36"></script>
+  <script src="/colmap-metadata.js?v=0.1.0"></script>
+  <script src="/app.js?v=0.2.45"></script>
 </body>
 </html>

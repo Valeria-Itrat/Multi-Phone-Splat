@@ -14,6 +14,7 @@ const {
   selectedPhones,
   stableCameraId,
   transferFileName,
+  validatePhaseStaggerMs,
   validateCaptureReport
 } = require('../lib/camerascope-capture');
 
@@ -61,6 +62,43 @@ test('capture-sequence uses alignment and the measured interval default', () => 
   assert.equal(args.includes('--interval-ms'), false);
   assert.deepEqual(args.slice(args.indexOf('--hosts') + 1, args.indexOf('--jobs')), phones.map(phone => phone.ip));
   assert.equal(args[args.indexOf('--frame-count') + 1], '90');
+});
+
+test('zero stagger uses the unchanged upstream command', () => {
+  assert.deepEqual(buildCaptureSequenceArgs('cli.py', phones, { phaseStaggerMs: 0 }),
+    buildCaptureSequenceArgs('cli.py', phones, {}));
+});
+
+test('stagger aligns enabled cameras in numeric camera order, independent of IP order', () => {
+  const selected = selectedPhones({ phones: [
+    { id: 'cam-10', ip: '192.168.1.2' }, { id: 'cam-3', ip: '192.168.1.3', enabled: false },
+    { id: 'cam-2', ip: '192.168.1.9' }, { id: 'cam-1', ip: '192.168.1.8' }
+  ] });
+  const args = buildCaptureSequenceArgs('upstream.py', selected, { phaseStaggerMs: 3, alignBeforeCapture: false });
+  assert.ok(args[0].endsWith('capture_staggered_sequence.py'));
+  assert.equal(args[args.indexOf('--camerascope-cli') + 1], 'upstream.py');
+  assert.equal(args[args.indexOf('--phase-stagger-ms') + 1], '3');
+  assert.deepEqual(args.slice(args.indexOf('--hosts') + 1, args.indexOf('--jobs')), ['192.168.1.8', '192.168.1.9', '192.168.1.2']);
+  assert.ok(args.includes('--align-first'));
+  assert.equal(args.includes('--interval-ms'), false);
+});
+
+test('invalid staggering is rejected before capture', () => {
+  for (const value of [-1, 1001, Infinity, NaN, 'bad', true]) {
+    assert.throws(() => validatePhaseStaggerMs(value), /Phase stagger/);
+  }
+  assert.equal(validatePhaseStaggerMs(), 0);
+  assert.equal(validatePhaseStaggerMs(0.008), 0.008);
+});
+
+test('capture analysis retains commanded stagger separately from measured spans', () => {
+  const report = sequenceReport(2);
+  report.phaseStaggerMs = 3;
+  report.results.forEach((result, index) => { result.phaseOffsetNs = index * 3e6; });
+  const metrics = analyseCaptureReport(report, phones);
+  assert.equal(metrics.phaseStaggerMs, 3);
+  assert.equal(metrics.perPhone[2].phaseOffsetNs, 6e6);
+  assert.equal(metrics.crossPhoneSpan.medianNs, 33600);
 });
 
 test('capture-sequence can reuse an explicit phase-alignment anchor', () => {
@@ -153,7 +191,7 @@ test('each calibration pose reuses the armed pipeline and only aligns and captur
   const lifecycle = [];
   const service = new CameraScopeCaptureService({
     root: process.cwd(),
-    getConfig: () => ({ phones, frameCount: 1, restorePreviewAfterCapture: true }),
+    getConfig: () => ({ phones, frameCount: 1, restorePreviewAfterCapture: true, phaseStaggerMs: 3 }),
     log: () => {},
     update: () => {},
     stage: () => {}
@@ -164,6 +202,7 @@ test('each calibration pose reuses the armed pipeline and only aligns and captur
     return { targetLeaderTimestampNs: 605_389_597_836_600 };
   };
   service.captureSequence = async config => {
+    assert.equal(config.phaseStaggerMs, 0, 'ChArUco must remain simultaneous');
     lifecycle.push(`capture:${config.alignBeforeCapture}:${config.skipCapturePreparation}:${config.allowPartialPhones}:${config.captureTargetLeaderNs}`);
     return { metrics: {} };
   };
@@ -289,4 +328,23 @@ test('camera folder identity remains stable when an IP address changes', () => {
 test('transferred frames use short stable names that avoid Windows path limits', () => {
   const frame = { file: '/storage/emulated/0/very-long-calibration-prefix-000000000123-1460058259747276.jpg' };
   assert.equal(transferFileName({ id: 'cam-8' }, frame, 12), 'cam-8-000012.jpg');
+});
+
+test('transfer preserves stagger and raw timestamps by host, not report order', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'stagger-transfer-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const report = sequenceReport(1);
+  report.phaseStaggerMs = 3;
+  report.results.forEach((result, index) => { result.phaseOffsetNs = index * 3e6; });
+  report.results.reverse();
+  const service = new CameraScopeCaptureService({ root, getConfig: () => ({}), log: () => {}, update: () => {}, stage: () => {} });
+  service.runCommand = async () => ({ stdout: '', stderr: '', code: 0 });
+  const metadata = { id: 'test', phones, sessionDir: path.join(root, 'captures', 'frames', 'test'), preservedReportPath: 'raw.json' };
+  const result = await service.transfer({ outputRoot: 'captures' }, metadata, report);
+  const manifest = JSON.parse(fs.readFileSync(result.manifestPath));
+  assert.equal(manifest.metrics.phaseStaggerMs, 3);
+  const cam3 = manifest.frames[0].files.find(file => file.cameraId === 'cam-3');
+  assert.equal(cam3.phaseOffsetNs, 6e6);
+  assert.equal(cam3.actualLeaderNs, 1_000_000_000_000 + 2 * 4800);
+  assert.equal(cam3.targetLeaderNs, 1_000_000_000_000);
 });

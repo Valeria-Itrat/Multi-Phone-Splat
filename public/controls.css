@@ -384,6 +384,85 @@ dialog input {
 .sync-frame-card { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 4px; background: var(--surface); }
 .sync-frame-image { aspect-ratio: 16 / 9; overflow: hidden; background: #0e1115; }
 .sync-frame-image img { width: 100%; height: 100%; display: block; object-fit: contain; }
+.sync-frame-stats { display: contents; }
+.sync-frame-offset > .sync-stat-label { display: none; }
+.sync-frame-head small, .sync-frame-stagger small { font: inherit; }
+.sync-frame-stagger { color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
+.workspace:has(> #frameReview.active[data-orientation^="portrait-"]) { padding: 16px; overflow: hidden; }
+#frameReview.active[data-orientation^="portrait-"] {
+  height: 100%; min-height: 0; display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+#frameReview[data-orientation^="portrait-"] .view-heading { min-height: 48px; gap: 16px; margin-bottom: 12px; }
+#frameReview[data-orientation^="portrait-"] h1 { font-size: 24px; white-space: nowrap; }
+#frameReview[data-orientation^="portrait-"] .review-session-tools { flex: 1; flex-wrap: nowrap; }
+#frameReview[data-orientation^="portrait-"] .review-session-tools label:first-child { flex: 1; max-width: 420px; }
+#frameReview[data-orientation^="portrait-"] #reviewSessionSelect { width: 100%; }
+#frameReview[data-orientation^="portrait-"] .review-toolbar {
+  grid-template-columns: auto minmax(0, 1fr) minmax(110px, auto) minmax(130px, auto) auto;
+  gap: 10px; padding: 8px;
+}
+#frameReview[data-orientation^="portrait-"] .review-scrubber { margin: 10px 0; }
+.sync-review-grid[data-orientation^="portrait-"] {
+  min-height: 0; grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: calc((100% - 10px) / 2); gap: 10px;
+  overflow-y: auto; overscroll-behavior: contain;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-card {
+  min-height: 0; display: grid; grid-template-columns: minmax(0, 45fr) minmax(0, 55fr); container-type: size;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-image {
+  position: relative; min-height: 0; min-width: 0; aspect-ratio: auto; container-type: size;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-image img {
+  position: absolute; left: 50%; top: 50%; width: 100cqh; height: 100cqw; max-width: none;
+  transform: translate(-50%, -50%) rotate(90deg);
+}
+.sync-review-grid[data-orientation="portrait-ccw"] .sync-frame-image img { transform: translate(-50%, -50%) rotate(-90deg); }
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-stats {
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; justify-content: safe center;
+  gap: min(16px, 2.5cqh); padding: min(16px, 2.5cqh) min(12px, 3cqw);
+  overflow: auto; border-left: 1px solid var(--line); font-family: Consolas, "SFMono-Regular", monospace;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-head,
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-time {
+  flex: 0 0 auto; flex-direction: column; align-items: stretch; gap: min(8px, 1.5cqh); padding: 0; border: 0;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-head strong { font-size: min(44px, 12.5cqw, 12cqh); }
+.sync-review-grid[data-orientation^="portrait-"] .sync-stat-label {
+  display: block; color: var(--muted); font-size: min(16px, 4cqw, 5cqh); line-height: 1.2;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-offset > .sync-stat-value {
+  display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px;
+  font-size: min(40px, 11.4cqw, 12cqh); line-height: 1.1; overflow-wrap: anywhere;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-offset .sync-stat-value > span { font: inherit; }
+.sync-review-grid[data-orientation^="portrait-"] .sync-stat-value small { color: inherit; font-size: .5em; }
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-time > small {
+  order: -1; color: var(--rice-light); font-size: min(32px, 8cqw, 8cqh);
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-time code {
+  color: var(--muted); font-size: min(36px, 4.8cqw, 5cqh); overflow-wrap: anywhere;
+}
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-stagger { gap: min(10px, 2cqh); }
+.sync-review-grid[data-orientation^="portrait-"] .sync-frame-stagger .sync-stat-value {
+  display: block; color: var(--text); font-size: min(36px, 8cqw, 8cqh); line-height: 1.15; overflow-wrap: anywhere;
+}
+.sync-review-grid[data-orientation^="portrait-"] .review-empty { grid-row: span 2; min-height: 0; }
+@media (max-width: 1100px) {
+  .workspace:has(> #frameReview.active[data-orientation^="portrait-"]) { height: calc(100dvh - var(--top-height) - var(--tabs-height)); }
+}
+@media (max-width: 640px) {
+  #frameReview[data-orientation^="portrait-"] .view-heading { flex-wrap: wrap; }
+  #frameReview[data-orientation^="portrait-"] .review-session-tools { flex-wrap: wrap; }
+  #frameReview[data-orientation^="portrait-"] .review-toolbar { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #frameReview[data-orientation^="portrait-"] .review-metric { display: none; }
+  .sync-review-grid[data-orientation^="portrait-"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.review-session-tools { flex-wrap: wrap; min-width: 0; justify-content: flex-end; }
+.review-session-tools label { min-width: 0; max-width: 100%; }
+#reviewSessionSelect { min-width: 0; width: 420px; max-width: 100%; }
+#reviewOrientation { min-width: 190px; }
 .sync-frame-missing { height: 100%; display: grid; place-items: center; color: var(--quiet); font: 10px Consolas, "SFMono-Regular", monospace; }
 .sync-frame-head, .sync-frame-time { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
 .sync-frame-head { border-top: 1px solid var(--line); }
@@ -627,4 +706,37 @@ dialog input { height: 38px; font-size: 11px; }
 @media (max-width: 1100px) {
   .operator-rail { border-top: 1px solid #46505c; border-left: 0; }
   .sync-review-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+#splatGen > .view-heading { min-height: 42px; margin-bottom: 14px; }
+#splatGen > .view-heading h1 { font-size: 23px; }
+#splatGen .compact-actions button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--text); font: 10px Consolas, monospace; }
+.splat-generation-form .dynamic4d-step-head { min-height: 38px; padding: 10px 20px 4px; }
+.splat-generation-form .field-name { color: var(--muted); font: 10px Consolas, monospace; }
+.splat-generation-form .dynamic4d-step > label,
+.splat-generation-fields > label { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.splat-generation-form .dynamic4d-step > label,
+.splat-generation-fields { margin: 6px 20px 0; }
+.splat-generation-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.splat-generation-form [hidden] { display: none !important; }
+.splat-generation-form select { width: 100%; min-height: 38px; padding: 8px; border: 1px solid var(--line); border-radius: 3px; background: #171b20; color: var(--text); font-size: 12px; }
+.splat-generation-hint { color: var(--muted, #9da8b8); font-size: 11px; line-height: 1.5; margin: 6px 20px 12px; }
+.splat-generation-actions { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 12px 20px; }
+.splat-generation-actions .splat-generation-hint { margin: 6px 0 0; }
+.splat-generation-actions > div { min-width: 0; }
+#splatOutputHint { overflow-wrap: anywhere; }
+.splat-generation-actions button { min-height: 44px; padding: 0 24px; flex-shrink: 0; }
+.splat-generation-log { margin-top: 20px; }
+.splat-generation-log > summary { cursor: pointer; padding: 12px 0; font-size: 11px; }
+.splat-generation-cameras { margin: 12px 20px 18px; padding: 12px; border: 1px solid var(--line); border-radius: 3px; }
+.splat-generation-cameras legend { padding: 0 6px; color: var(--muted); font: 10px Consolas, monospace; }
+.splat-camera-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 11px; }
+.splat-camera-toolbar button { padding: 5px 8px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--text); font: 10px Consolas, monospace; }
+.splat-camera-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 8px; }
+.splat-camera-choices label { display: flex; align-items: center; gap: 7px; padding: 7px; background: var(--surface); border: 1px solid var(--line); border-radius: 3px; font: 11px Consolas, monospace; cursor: pointer; }
+.splat-camera-choices input { width: 14px; height: 14px; margin: 0; accent-color: var(--accent, #d2ff5a); }
+.splat-generation-cameras > p { margin: 10px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.splat-generation-cameras:disabled { opacity: 0.6; }
+@media (max-width: 800px) {
+  .splat-generation-fields { grid-template-columns: 1fr; }
+  .splat-generation-actions { align-items: stretch; flex-direction: column; }
 }

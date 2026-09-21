@@ -5,8 +5,11 @@ const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
 const dgram = require('dgram');
 const { CalibrationPipeline } = require('./lib/calibration-pipeline');
+const { generationSelection, reserveGenerationRun } = require('./lib/splat-generation');
+const { colmapInitializationLabel } = require('./public/colmap-metadata');
+const { listSplatCalibrationProfiles } = require('./lib/splat-calibration-profiles');
 const { buildStabilization } = require('./lib/pseudo4d-review');
-const { CAPTURE_STAGES, CameraScopeCaptureService, parseCliJson, selectedPhones } = require('./lib/camerascope-capture');
+const { CAPTURE_STAGES, CameraScopeCaptureService, parseCliJson, selectedPhones, validatePhaseStaggerMs } = require('./lib/camerascope-capture');
 const {
   DEFAULT_COLOR_PROCESSING,
   applyColorProcessing,
@@ -34,6 +37,7 @@ const {
 
 const ROOT = __dirname;
 const PUBLIC = path.join(ROOT, 'public');
+const SUPERSPLAT_DIST = path.resolve(process.env.SUPERSPLAT_ROOT || 'C:\\Users\\EXP_Research\\repo\\supersplat', 'dist');
 const CONFIG = path.join(ROOT, '.camerascope', 'webapp-config.json');
 const PORT = Number(process.env.PORT || 4173);
 const PHONE_INVENTORY_PATH = path.join(ROOT, 'config', 'phone-inventory.json');
@@ -48,11 +52,13 @@ const DEFAULTS = {
     previewUrl: ''
   })),
   iso: 100, exposureMs: 8, frameRate: 30, duration: 5, cameraFacing: 'rear', captureKind: 'yuv-jpeg', jpegQuality: 90,
-  frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, intervalMode: 'auto', syncSamples: 30,
+  frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, phaseStaggerMs: 0, intervalMode: 'auto', syncSamples: 30,
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\OneDrive - Rice University\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
   pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000, charucoBatchPoseCount: 20,
   participantPreview: { ip: '192.168.50.112', enabled: true },
   official4dgsRoot: 'C:\\Users\\EXP_Research\\repo\\4DGaussians',
+  official3dgsRoot: path.join(ROOT, 'third_party', 'gaussian-splatting'),
+  official3dgsPython: path.join(ROOT, '.venv-3dgs', 'Scripts', 'python.exe'),
   official4dgsPython: 'C:\\Users\\EXP_Research\\repo\\4DGaussians\\.venv\\Scripts\\python.exe',
   colorProcessing: cloneColorProcessing(DEFAULT_COLOR_PROCESSING), charuco: { ...DEFAULT_CHARUCO }
 };
@@ -514,6 +520,7 @@ function loadConfig() {
   } catch { return { ...DEFAULTS, phones: DEFAULTS.phones.map(phone => ({ ...phone })) }; }
 }
 function saveConfig(next) {
+  const phaseStaggerMs = validatePhaseStaggerMs(next.phaseStaggerMs ?? config.phaseStaggerMs);
   const colorProcessing = mergeColorProcessing(config.colorProcessing || DEFAULT_COLOR_PROCESSING, next.colorProcessing || {});
   const charuco = validateCharucoConfig({ ...(config.charuco || DEFAULT_CHARUCO), ...(next.charuco || {}), framesPerPose: 1 });
   const inventoryById = new Map(DEFAULTS.phones.map(phone => [phone.id, phone]));
@@ -521,7 +528,7 @@ function saveConfig(next) {
     const inventoryPhone = inventoryById.get(phone.id);
     return inventoryPhone ? { ...phone, ...inventoryPhone, enabled: phone.enabled !== false } : phone;
   });
-  config = { ...config, ...next, phones, colorProcessing, charuco };
+  config = { ...config, ...next, phones, colorProcessing, charuco, phaseStaggerMs };
   fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
 }
@@ -567,7 +574,7 @@ function createJob(mode = null) {
   return {
     state: mode ? 'running' : 'idle', mode, phase: mode ? 'Initializing workflow' : stored ? 'Last capture ready' : 'Ready', progress: mode ? 2 : 0,
     logs: [], startedAt: mode ? new Date().toISOString() : null, completedAt: null, captureStartedAt: null,
-    captureDurationSec: frameCount / Number(config?.frameRate || 30),
+    captureDurationSec: frameCount / Number(config?.frameRate || 30) + (mode === 'calibration' ? 0 : Math.max(0, phoneCount - 1) * Number(config?.phaseStaggerMs || 0) / 1000),
     sequenceSaved: captureMode ? 0 : stored?.metrics?.savedFrames ?? null,
     sequenceDropped: captureMode ? 0 : stored?.metrics?.droppedFrames ?? null,
     sequenceExpected: captureMode ? frameCount * phoneCount : stored?.metrics?.expectedFrames ?? null,
@@ -610,7 +617,7 @@ const captureService = new CameraScopeCaptureService({
 function splatCalibrationSummary(sessionId) {
   const session = calibrationSessionById(sessionId);
   const summaryPath = existingCalibrationSummaryPath(session.directory);
-  if (!fs.existsSync(summaryPath)) throw new Error('Generate the selected calibration profile before computing splats');
+  if (!session.summary || !fs.existsSync(summaryPath)) throw new Error('Finish all calibration stages before computing splats');
   const summary = readJsonFile(summaryPath);
   if (summary.status !== 'ready' || summary.coordinateFrame !== 'camera:cam-1') {
     throw new Error('The selected calibration profile is not solved in the cam-1 reference frame');
@@ -658,8 +665,8 @@ function splatInputSessions(selectedSessionName = null) {
         return count + (frame.folder && isWithin(sessionDir, frameDir) && fs.existsSync(frameDir) ? 1 : 0);
       }, 0);
       if (!frameCount) return [];
-      const cameraIds = [...new Set((manifestFrames.find(frame => Array.isArray(frame.files))?.files || [])
-        .filter(file => !file.dropped && !file.transferFailed)
+      const cameraIds = [...new Set(manifestFrames.flatMap(frame => Array.isArray(frame.files) ? frame.files : [])
+        .filter(file => file.file && !file.dropped && !file.transferFailed)
         .map(file => String(file.cameraId || file.device || '').toLowerCase())
         .filter(Boolean))].sort();
       const stat = fs.statSync(manifestPath);
@@ -691,10 +698,13 @@ function splatInputSessions(selectedSessionName = null) {
       const frameDir = path.resolve(selectedSessionDir, frame.folder || '');
       if (!frame.folder || !isWithin(selectedSessionDir, frameDir) || !fs.existsSync(frameDir)) return [];
       return [{
-        index: frame.index ?? index,
+        index: frame.sequenceIndex ?? frame.frameIndex ?? frame.index ?? index,
         folder: frame.folder,
         groupedLeaderNs: frame.groupedLeaderNs ?? null,
-        cameraCount: Array.isArray(frame.files) ? frame.files.filter(file => !file.dropped && !file.transferFailed).length : 0
+        cameraCount: Array.isArray(frame.files) ? frame.files.filter(file => file.file && !file.dropped && !file.transferFailed).length : 0,
+        cameraIds: [...new Set((Array.isArray(frame.files) ? frame.files : [])
+          .filter(file => file.file && !file.dropped && !file.transferFailed)
+          .map(file => String(file.cameraId || file.device || '').toLowerCase()).filter(Boolean))].sort()
       }];
     });
   }
@@ -739,7 +749,7 @@ function runWorkflow(mode, value = {}) {
   if (mode === 'capture-transfer' && value.singleFrame) overrides.frameCount = 1;
   job = createJob(mode);
   if (mode === 'capture-transfer' && value.singleFrame) {
-    job.captureDurationSec = 1 / Number(config?.frameRate || 30);
+    job.captureDurationSec = 1 / Number(config?.frameRate || 30) + Math.max(0, selectedPhones(config).length - 1) * Number(config.phaseStaggerMs || 0) / 1000;
     job.sequenceExpected = selectedPhones(config).length;
   }
   job.calibration = overrides.calibrationSummary
@@ -778,6 +788,7 @@ function dynamic4dRuns() {
       const auditPath = path.join(directory, 'session-audit.json');
       const staticReportPath = path.join(directory, 'official-4dgs', 'official-dataset-report.json');
       const dynamicReportPath = path.join(directory, 'official-4dgs', 'training', 'dynamic-report.json');
+      const report3dgsPath = path.join(directory, 'official-3dgs', 'training', '3dgs-report.json');
       const staticReport = fs.existsSync(staticReportPath) ? readJsonFile(staticReportPath) : null;
       const initialPointsPath = path.join(directory, 'official-4dgs', 'dataset', 'initial-points.ply');
       const hasStatic = Boolean(staticReport?.initialPointCloudAccepted && fs.existsSync(initialPointsPath));
@@ -792,6 +803,8 @@ function dynamic4dRuns() {
         hasAudit: fs.existsSync(auditPath),
         hasStatic,
         hasDynamic: hasDynamicArtifact,
+        has3dgs: fs.existsSync(report3dgsPath),
+        report3dgsPath: fs.existsSync(report3dgsPath) ? report3dgsPath : null,
         dynamicStale,
         datasetPath: fs.existsSync(datasetPath) ? datasetPath : null,
         auditPath: fs.existsSync(auditPath) ? auditPath : null,
@@ -910,12 +923,23 @@ async function renderCudaFrame(value) {
 function dynamic4dState() {
   const inputs = splatInputSessions();
   return {
+    generationApiVersion: 2,
     running: Boolean(dynamic4dProcess),
     job: job?.mode === 'dynamic4d' ? job : null,
     sessions: inputs.sessions,
-    calibrationProfiles: calibrationSessions().filter(session => session.summary?.status === 'ready' && session.summary?.coordinateFrame === 'camera:cam-1'),
+    calibrationProfiles: generationCalibrationProfiles(),
     runs: dynamic4dRuns()
   };
+}
+
+function generationCalibrationProfiles() {
+  return listSplatCalibrationProfiles(calibrationSessionRoot(), session => calibrationPipeline.getProgress(session));
+}
+
+function generationCalibrationProfile(profileId) {
+  const profile = generationCalibrationProfiles().find(item => item.id === profileId);
+  if (!profile) throw new Error('Select an available calibration profile for Splat Gen');
+  return profile;
 }
 
 function dynamic4dNumber(value, fallback, minimum, maximum) {
@@ -924,6 +948,7 @@ function dynamic4dNumber(value, fallback, minimum, maximum) {
 }
 
 function runDynamic4d(value = {}) {
+  if (value.command === 'train') return runSplatGeneration(value);
   if (job.state === 'running' || captureService.running || dynamic4dProcess) throw new Error('A workflow is already running');
   if (!fs.existsSync(DYNAMIC4D_SCRIPT)) throw new Error('Official 4DGaussians pipeline files are missing');
   const command = ['prepare', 'static', 'dynamic', 'export'].includes(value.command) ? value.command : 'audit';
@@ -1086,6 +1111,93 @@ function runDynamic4d(value = {}) {
     });
   });
   return job;
+}
+
+function runSplatGeneration(value) {
+  if (job.state === 'running' || captureService.running || dynamic4dProcess || calibrationJob.state === 'running') {
+    throw new Error('A workflow is already running');
+  }
+  const input = resolveSplatInput(value.dynamicSession);
+  const selection = generationSelection(value, input.session);
+  const calibration = selection.poseSource === 'calibration' ? generationCalibrationProfile(selection.calibrationSessionId) : null;
+  const prefix = selection.trainingModel === '3dgs' ? 'official3dgs' : 'official4dgs';
+  const repository = path.resolve(config[`${prefix}Root`] || DEFAULTS[`${prefix}Root`]);
+  const python = config[`${prefix}Python`] || DEFAULTS[`${prefix}Python`];
+  if (!fs.existsSync(path.join(repository, 'train.py'))) {
+    throw new Error(`Official ${selection.trainingModel.toUpperCase()} repository is unavailable. Set its path in SYSTEM CONFIG: ${repository}`);
+  }
+  if (!fs.existsSync(python)) throw new Error(`Official ${selection.trainingModel.toUpperCase()} Python is unavailable. Set its path in SYSTEM CONFIG: ${python}`);
+  const now = new Date().toISOString();
+  const { runId, directory, runLabel } = reserveGenerationRun(dynamic4dRoot(), selection, input.session.session, now);
+  const calibrationSummary = calibration ? path.join(directory, 'calibration-summary.json') : null;
+  if (calibration) fs.writeFileSync(calibrationSummary, JSON.stringify(calibration.summary, null, 2));
+  const pipelineConfig = { ...selection, dynamicSession: input.sessionPath, outputDirectory: directory,
+    calibrationSummary,
+    training: { repositoryPath: repository, pythonExecutable: python,
+      iterations: selection.trainingModel === '3dgs' ? 30000 : 15000, checkpointInterval: 1000, resumeFromCheckpoint: true } };
+  const configPath = path.join(directory, 'config.json');
+  fs.writeFileSync(configPath, JSON.stringify(pipelineConfig, null, 2));
+  const manifest = { ...selection, runId, runLabel, command: 'train', pipeline: 'official-splat', status: 'running',
+    dynamicSession: input.session.session, createdAt: now, updatedAt: now, failure: null };
+  const manifestPath = path.join(directory, 'run.json');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  job = createJob('dynamic4d');
+  const activeJob = job;
+  Object.assign(activeJob, { ...selection, runId, runLabel, session: input.session.session, phase: 'Checking training environment', progress: 2,
+    workflow: [
+      { id: 'geometry', label: selection.poseSource === 'calibration' ? 'Load calibration' : 'Estimate COLMAP cameras', status: 'pending' },
+      { id: 'dataset', label: 'Convert to COLMAP', status: 'pending' },
+      { id: 'training', label: `Official ${selection.trainingModel.toUpperCase()} training`, status: 'pending' }
+    ] });
+  addLog(`Official ${selection.trainingModel.toUpperCase()} / ${selection.poseSource} / ${selection.frameIndex === null ? 'all frames' : `frame ${selection.frameIndex}`}`);
+  addLog(`Splat output folder: ${directory}`);
+  const utilityPython = fs.existsSync(CALIBRATION_PYTHON) ? CALIBRATION_PYTHON : config.pythonExecutable || DEFAULTS.pythonExecutable;
+  const child = spawn(utilityPython, [DYNAMIC4D_SCRIPT, 'train', '--config', configPath], { cwd: ROOT, windowsHide: true });
+  dynamic4dProcess = child;
+  let output = '';
+  let errors = '';
+  let finished = false;
+  const lineReceived = line => {
+    if (!line.trim()) return;
+    addLog(line);
+    const stageId = line.match(/^SPLAT_STAGE:(geometry|dataset|training)$/)?.[1];
+    if (stageId) {
+      const index = activeJob.workflow.findIndex(stage => stage.id === stageId);
+      activeJob.workflow = activeJob.workflow.map((stage, i) => ({ ...stage, status: i < index ? 'complete' : i === index ? 'running' : 'pending' }));
+      activeJob.phase = activeJob.workflow[index].label;
+      activeJob.progress = [5, 20, 40][index];
+    }
+    const progress = line.match(/Training progress:.*?\|\s*(\d+)\/(\d+)/);
+    if (progress) {
+      activeJob.phase = `Official ${selection.trainingModel.toUpperCase()} training / ${progress[1]} of ${progress[2]}`;
+      activeJob.progress = Math.min(95, 40 + Number(progress[1]) / Number(progress[2]) * 55);
+    }
+  };
+  child.stdout.on('data', chunk => {
+    const lines = `${output}${String(chunk)}`.split(/\r\n|\r|\n/);
+    output = lines.pop() || '';
+    lines.forEach(lineReceived);
+  });
+  child.stderr.on('data', chunk => {
+    errors = `${errors}${String(chunk)}`.slice(-20000);
+    String(chunk).split(/\r\n|\r|\n/).forEach(lineReceived);
+  });
+  const finish = (code, error) => {
+    if (finished) return;
+    finished = true;
+    if (dynamic4dProcess === child) dynamic4dProcess = null;
+    if (output.trim()) lineReceived(output);
+    const succeeded = code === 0 && !error;
+    const failure = succeeded ? null : error?.message || errors.trim().split(/\r?\n/).at(-1) || `Training exited with code ${code}`;
+    const completedAt = new Date().toISOString();
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, status: succeeded ? 'complete' : 'failed', failure, updatedAt: completedAt, completedAt, exitCode: code }, null, 2));
+    activeJob.workflow = activeJob.workflow.map(stage => ({ ...stage, status: succeeded ? 'complete' : stage.status === 'complete' ? 'complete' : 'failed' }));
+    Object.assign(activeJob, { state: succeeded ? 'complete' : 'failed', failure, completedAt, exitCode: code,
+      progress: succeeded ? 100 : activeJob.progress, phase: succeeded ? `Official ${selection.trainingModel.toUpperCase()} ready — open Splat review` : 'Splat generation failed' });
+  };
+  child.once('error', error => finish(1, error));
+  child.once('close', code => finish(code));
+  return activeJob;
 }
 
 function charucoState() {
@@ -1468,7 +1580,9 @@ function calibrationSessions() {
       const transferredPoses = poses.filter(pose => pose.manifestPath && fs.existsSync(pose.manifestPath)).length;
       if (!transferredPoses) return [];
       const summaryPath = existingCalibrationSummaryPath(path.join(root, entry.name));
-      const summary = fs.existsSync(summaryPath) ? readJsonFile(summaryPath) : null;
+      const pipeline = calibrationPipeline.getProgress({ ...session, directory: path.dirname(sessionPath), sessionPath });
+      const summary = !pipeline.invalidated && (!pipeline.startedAt || pipeline.state === 'complete') && fs.existsSync(summaryPath)
+        ? readJsonFile(summaryPath) : null;
       return [{
         id: session.id,
         status: session.status,
@@ -1478,6 +1592,7 @@ function calibrationSessions() {
         cameras: session.cameras || [],
         board: session.board || {},
         summary,
+        pipeline,
         needsResolve: session.needsResolve === true,
         solvedPoseCount: session.solvedPoseCount ?? null
       }];
@@ -1501,15 +1616,24 @@ function runCalibrationSolve(value = {}) {
   if (calibrationJob.state === 'running' || job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const session = calibrationSessionById(value.sessionId);
   if (session.status !== 'captured') throw new Error('Finish and transfer the open ChArUco session before solving calibration');
-  calibrationPipeline.validateInstallation();
+  const executionMode = value.executionMode ?? 'all';
+  const restart = value.restart ?? false;
+  const stageId = value.stageId;
+  calibrationPipeline.validateRun({ session, executionMode, restart, stageId });
   calibrationJob = {
-    state: 'running', mode: 'solve', phase: 'Detecting ChArUco boards and solving rig geometry',
+    state: 'running', mode: 'solve', executionMode, phase: 'Starting calibration',
     sessionId: session.id, startedAt: new Date().toISOString(), completedAt: null, result: null, failure: null
   };
   (async () => {
-    const result = await calibrationPipeline.run({ session, onPhase:phase => { calibrationJob.phase = phase; } });
-    markCharucoSessionSolved(ROOT, config.outputRoot, session.id);
-    calibrationJob = { ...calibrationJob, state: 'complete', phase: 'Filtered cam-1 calibration outputs generated', completedAt: new Date().toISOString(), result };
+    const result = await calibrationPipeline.run({
+      session, executionMode, restart, stageId,
+      onPhase: phase => { calibrationJob.phase = phase; },
+      onProgress: pipeline => { calibrationJob.pipeline = pipeline; }
+    });
+    if (result) markCharucoSessionSolved(ROOT, config.outputRoot, session.id);
+    calibrationJob = { ...calibrationJob, state: result ? 'complete' : 'paused',
+      phase: result ? 'Filtered cam-1 calibration outputs generated' : 'Stage complete. Review the results and continue when ready.',
+      completedAt: result ? new Date().toISOString() : null, result };
   })().catch(error => {
     calibrationJob = { ...calibrationJob, state: 'failed', phase: 'Calibration failed', completedAt: new Date().toISOString(), failure: String(error.stderr || error.message).trim().split(/\r?\n/).slice(-3).join(' ') };
   });
@@ -1693,6 +1817,25 @@ function dynamicTemporalVariants(run) {
   }
   return variants.sort((left, right) => right.iterations - left.iterations);
 }
+function superSplatSequence(requestedSession) {
+  const session = String(requestedSession || '');
+  if (!session.startsWith('dynamic:')) throw new Error('Select an official 4DGS result first');
+  const identity = session.slice('dynamic:'.length);
+  const separator = identity.lastIndexOf(':');
+  const runId = separator > 0 ? identity.slice(0, separator) : identity;
+  const iterations = separator > 0 ? Number(identity.slice(separator + 1)) : null;
+  const run = dynamic4dRun(runId);
+  const variant = dynamicTemporalVariants(run).find(item => iterations === null || item.iterations === iterations);
+  if (!variant?.temporalDirectory || !variant.temporalFiles.length) throw new Error('The selected 4DGS result has no exported PLY sequence');
+  return {
+    runId,
+    iterations:variant.iterations,
+    files:variant.temporalFiles.map(filename => ({
+      filename,
+      url:`/api/dynamic4d/dynamic-file?run=${encodeURIComponent(runId)}&iterations=${encodeURIComponent(variant.iterations)}&frame=${encodeURIComponent(filename)}`
+    }))
+  };
+}
 function playbackSessions() {
   const sessions = [];
   const splatsRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
@@ -1718,6 +1861,12 @@ function playbackSessions() {
       });
     }
   }
+  for (const run of dynamic4dRuns().filter(item => item.has3dgs)) {
+    const report = readJsonFile(run.report3dgsPath);
+    sessions.push({ session: `3dgs:${run.runId}`, label: `OFFICIAL 3DGS / FRAME ${report.frameIndex} / ${run.dynamicSession}`,
+      runId: run.runId, runLabel: run.runLabel,
+      createdAt: run.createdAt, modifiedAt: run.updatedAt, available: 1, total: 1, kind: 'official-3dgs' });
+  }
   for (const run of dynamic4dRuns().filter(item => item.hasDynamic)) {
     const variants = dynamicTemporalVariants(run);
     if (!variants.length) {
@@ -1726,6 +1875,7 @@ function playbackSessions() {
     }
     for (const variant of variants) sessions.push({
       session: `dynamic:${run.runId}:${variant.iterations}`,
+      runId: run.runId, runLabel: run.runLabel,
       label: `${run.dynamicStale ? 'STALE / RETRAIN REQUIRED' : 'OFFICIAL HEXPLANE'} / ${variant.iterations} ITERATIONS / ${run.dynamicSession}`,
       createdAt: run.createdAt,
       available: variant.temporalFiles.length || 1,
@@ -1736,10 +1886,12 @@ function playbackSessions() {
   }
   for (const run of dynamic4dRuns().filter(item => item.hasStatic)) {
     const report = readJsonFile(run.staticReportPath);
-    const colmapPose = ['pycolmap/fixed-pose-triangulation', 'pycolmap/refined-pose-triangulation'].includes(report.initializationBackend);
     sessions.push({
       session: `static:${run.runId}`,
-      label: `COLMAP DATASET DIAGNOSTIC / ${colmapPose ? report.initializationBackend.includes('refined') ? 'REFINED-POSE TRIANGULATION' : 'FIXED-POSE TRIANGULATION' : 'LEGACY DA3 INITIALIZATION'} / ${run.dynamicSession}`,
+      runId: run.runId, runLabel: run.runLabel,
+      label: `COLMAP DATASET DIAGNOSTIC / ${colmapInitializationLabel(report.initializationBackend)} / ${run.dynamicSession}`,
+      sourceSession: run.dynamicSession,
+      initializationBackend: report.initializationBackend || null,
       createdAt: run.createdAt,
       available: 1,
       total: 1,
@@ -1799,6 +1951,14 @@ function playbackFrames(requestedSession) {
       previewVideoUrl, previewFps:Number(previewMetadata?.fps) || 30,
       previewFrameCount:Number(previewMetadata?.frameCount) || frames.length
     };
+  }
+  if (session.startsWith('3dgs:')) {
+    const run = dynamic4dRun(session.slice('3dgs:'.length));
+    const report = readJsonFile(run.report3dgsPath);
+    return { session, createdAt: run.createdAt, total: 1, frames: [{
+      index: 0, sourceFrameIndex: report.frameIndex, folder: 'official-3dgs', groupedLeaderNs: null,
+      format:'ply', url: `/api/dynamic4d/3dgs-file?run=${encodeURIComponent(run.runId)}`
+    }] };
   }
   if (session.startsWith('dynamic:')) {
     const identity = session.slice('dynamic:'.length);
@@ -1967,7 +2127,7 @@ function colmapDiagnostic(runId) {
   }
   return {
     runId, coordinateFrame:report.coordinateFrame, poseConvention:report.poseConvention,
-    initializationBackend:report.initializationBackend || 'legacy-da3',
+    initializationBackend:report.initializationBackend || null,
     pointCount:report.initialPointCount || 0,
     triangulation:report.triangulation || null,
     cameras
@@ -1988,7 +2148,26 @@ function serveDynamic4dDynamicFile(url, res) {
   res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
   fs.createReadStream(target).pipe(res);
 }
-const types = { '.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp' };
+function serveOfficial3dgsFile(url, res) {
+  const run = dynamic4dRun(url.searchParams.get('run'));
+  const report = run.report3dgsPath ? readJsonFile(run.report3dgsPath) : null;
+  const target = report?.canonicalPly ? path.resolve(report.canonicalPly) : '';
+  if (!target || !isWithin(run.directory, target) || !fs.existsSync(target)) return json(res,404,{error:'Official 3DGS PLY not found'});
+  const stat = fs.statSync(target);
+  res.writeHead(200, {'Content-Type':'application/octet-stream','Content-Length':stat.size,'Cache-Control':'private, max-age=3600'});
+  fs.createReadStream(target).pipe(res);
+}
+const types = { '.html':'text/html; charset=utf-8','.css':'text/css','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.wasm':'application/wasm','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.woff2':'font/woff2' };
+function serveSuperSplat(url, res) {
+  if (!fs.existsSync(SUPERSPLAT_DIST)) return json(res,503,{error:'Embedded SuperSplat is not built'});
+  const relative = decodeURIComponent(url.pathname.slice('/supersplat/'.length)) || 'index.html';
+  const target = path.resolve(SUPERSPLAT_DIST, relative);
+  if (!isWithin(SUPERSPLAT_DIST, target) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res,404,{error:'SuperSplat asset not found'});
+  const stat = fs.statSync(target);
+  const cacheControl = ['.html', '.js', '.css'].includes(path.extname(target)) ? 'no-cache' : 'private, max-age=3600';
+  res.writeHead(200, {'Content-Type':types[path.extname(target)] || 'application/octet-stream','Content-Length':stat.size,'Cache-Control':cacheControl});
+  fs.createReadStream(target).pipe(res);
+}
 const server = http.createServer(async (req,res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
@@ -2017,6 +2196,10 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,202,finishCharucoCaptureSession());
     if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
     if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
+    if (url.pathname === '/api/calibration/report' && req.method === 'GET') {
+      const session = calibrationSessionById(url.searchParams.get('sessionId'));
+      return json(res,200,calibrationPipeline.readStageReport(session, url.searchParams.get('stageId')));
+    }
     if (url.pathname === '/api/calibration/solve' && req.method === 'POST') return json(res,202,runCalibrationSolve(await body(req)));
     if (url.pathname === '/api/job' && req.method === 'GET') return json(res,200,job);
     if (url.pathname === '/api/splat-inputs' && req.method === 'GET') return json(res,200,splatInputSessions(url.searchParams.get('session')));
@@ -2026,6 +2209,7 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/dynamic4d/static-file' && req.method === 'GET') return serveDynamic4dStaticFile(url,res);
     if (url.pathname === '/api/dynamic4d/colmap-diagnostic' && req.method === 'GET') return json(res,200,colmapDiagnostic(url.searchParams.get('run')));
     if (url.pathname === '/api/dynamic4d/dynamic-file' && req.method === 'GET') return serveDynamic4dDynamicFile(url,res);
+    if (url.pathname === '/api/dynamic4d/3dgs-file' && req.method === 'GET') return serveOfficial3dgsFile(url,res);
     if (url.pathname === '/api/dynamic4d/cuda-info' && req.method === 'GET') {
       return json(res,200,await cudaRendererInfo(url.searchParams.get('run'), url.searchParams.get('iterations')));
     }
@@ -2040,10 +2224,12 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/splats') return json(res,200,{frames:splatFrames(),progress:latestSplatProgress()});
     if (url.pathname === '/api/playback-sessions' && req.method === 'GET') return json(res,200,playbackSessions());
     if (url.pathname === '/api/playback-frames' && req.method === 'GET') return json(res,200,playbackFrames(url.searchParams.get('session')));
+    if (url.pathname === '/api/supersplat/sequence' && req.method === 'GET') return json(res,200,superSplatSequence(url.searchParams.get('session')));
     if (url.pathname === '/api/sync-frames' && req.method === 'GET') return json(res,200,latestSyncFrames(url.searchParams.get('session')));
     if (url.pathname === '/api/frame-file' && req.method === 'GET') return serveFrameFile(url,res);
     if (url.pathname === '/api/splat-file' && req.method === 'GET') return serveSplatFile(url,res);
     if (url.pathname === '/api/splat-preview' && req.method === 'GET') return serveSplatPreview(url,req,res);
+    if (url.pathname === '/supersplat' || url.pathname.startsWith('/supersplat/')) return serveSuperSplat(url,res);
     const vendorFiles = {
       '/vendor/three.module.js': path.join(ROOT, 'node_modules', 'three', 'build', 'three.module.js'),
       '/vendor/OrbitControls.js': path.join(ROOT, 'node_modules', 'three', 'examples', 'jsm', 'controls', 'OrbitControls.js'),

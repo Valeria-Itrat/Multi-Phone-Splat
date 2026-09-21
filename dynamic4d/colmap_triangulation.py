@@ -147,9 +147,8 @@ def _reconstruction_metrics(reconstruction: Any, point_ids: list[int], minimum_p
                 row["behind"] += 1
                 continue
             camera = reconstruction.cameras[image.camera_id]
-            params = np.asarray(camera.params, np.float64)
-            fx, fy, cx, cy = params[:4]
-            projected = np.asarray([fx * camera_xyz[0] / camera_xyz[2] + cx, fy * camera_xyz[1] / camera_xyz[2] + cy])
+            # Respect the source model, including SIMPLE_RADIAL before rectification.
+            projected = np.asarray(camera.img_from_cam(camera_xyz), np.float64)
             observed = np.asarray(image.points2D[int(element.point2D_idx)].xy, np.float64)
             error = float(np.linalg.norm(projected - observed))
             errors.append(error)
@@ -228,6 +227,45 @@ def _reconstruction_metrics(reconstruction: Any, point_ids: list[int], minimum_p
     }
     metrics["quality"] = _quality_assessment(metrics, minimum_points)
     return metrics
+
+
+def reuse_colmap_initialization(
+    model_path: Path, colmap_root: Path, dataset_root: Path, frame_index: int,
+    minimum_points: int, cameras: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep the full-resolution SfM cloud in the same world frame as exported poses."""
+    import pycolmap
+
+    reconstruction = pycolmap.Reconstruction(model_path)
+    source_images = {Path(reconstruction.images[image_id].name).stem: reconstruction.images[image_id]
+                     for image_id in reconstruction.reg_image_ids()}
+    if set(source_images) != set(cameras):
+        raise ValueError("COLMAP initialization cameras do not match the training rig")
+    for camera_id, image in source_images.items():
+        if not np.allclose(image.cam_from_world().matrix(), cameras[camera_id].world_to_camera[:3], atol=1e-8, rtol=0):
+            raise ValueError(f"COLMAP initialization pose does not match {camera_id}")
+
+    raw_ids = sorted(reconstruction.point3D_ids())
+    point_ids, filtering = _filter_point_ids(reconstruction, raw_ids)
+    metrics = _reconstruction_metrics(reconstruction, point_ids, minimum_points)
+    sparse = colmap_root / "sparse" / "0"
+    _write_filtered_ply(sparse / "points3D.ply", reconstruction, point_ids)
+    # Exported rectified images have no 2D observations. Do not attach tracks
+    # from the original distorted images to their new image IDs and pixels.
+    lines = ["# POINT3D_ID, X, Y, Z, R, G, B, ERROR (initial cloud; no image tracks)"]
+    for point_id in point_ids:
+        point = reconstruction.point3D(point_id)
+        lines.append(f"{point_id} {' '.join(f'{v:.12g}' for v in point.xyz)} "
+                     f"{' '.join(str(int(v)) for v in point.color)} {point.error:.12g}")
+    (sparse / "points3D.txt").write_text("\n".join(lines) + "\n", encoding="ascii")
+    if metrics["quality"]["trainingRecommended"]:
+        xyz = np.asarray([reconstruction.point3D(point_id).xyz for point_id in point_ids], np.float32)
+        rgb = np.asarray([reconstruction.point3D(point_id).color for point_id in point_ids], np.float32) / 255.0
+        np.savez_compressed(dataset_root / "init_pt_cld.npz", data=np.concatenate([xyz, rgb], axis=1))
+    return {**metrics, "backend": "pycolmap/reused-sfm-reconstruction", "frameIndex": frame_index,
+            "imageCount": len(source_images), "rawPointCount": len(raw_ids), "filtering": filtering,
+            "model": str(model_path.resolve()), "poseMode": "fixed", "maximumPoseDrift": 0.0,
+            "refinedImagePoses": {}, "reprojectionImageScale": "source"}
 
 
 def _canonical_image_names(images_path: Path, frame_index: int) -> list[str]:

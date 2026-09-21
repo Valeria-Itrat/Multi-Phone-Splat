@@ -497,7 +497,7 @@ select:focus-visible {
 
 .calibration-solve-grid {
   display: grid;
-  grid-template-columns: minmax(430px, .8fr) minmax(620px, 1.2fr);
+  grid-template-columns: minmax(320px, .8fr) minmax(0, 1.2fr);
   gap: 18px;
 }
 
@@ -506,9 +506,29 @@ select:focus-visible {
 .calibration-form label:first-child { grid-column: 1 / -1; }
 .calibration-form input,
 .calibration-form select { width: 100%; min-height: 40px; padding: 0 11px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 12px Consolas, "SFMono-Regular", monospace; }
-.calibration-run-actions { padding: 0 18px 18px; }
+.calibration-mode-help, .calibration-phase { margin: 0; padding: 0 18px 18px; color: var(--muted); font: 12px/1.6 Consolas, "SFMono-Regular", monospace; overflow-wrap: anywhere; }
+.calibration-phase { color: var(--rice-light); }
+.calibration-run-actions { display: grid; gap: 10px; padding: 0 18px 18px; }
 .calibration-run-actions button { width: 100%; min-height: 44px; border: 1px solid #2376bd; border-radius: 3px; background: #155ba0; color: white; font: 10px Consolas, "SFMono-Regular", monospace; }
+.calibration-run-actions .secondary-action { background: transparent; border-color: var(--line); color: var(--muted); }
 .calibration-run-actions button:disabled { opacity: .35; }
+.calibration-stage-list { display: grid; padding: 0 18px 18px; gap: 6px; }
+.calibration-stage-list button { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 12px; text-align: left; border: 1px solid var(--line); border-radius: 3px; background: #171b20; color: var(--text); }
+.calibration-stage-list button.active { border-color: var(--rice-medium); background: #25384a; }
+.calibration-stage-list button:hover { border-color: var(--rice-light); }
+.calibration-stage-list button > span:first-child { color: var(--rice-light); font: 12px Consolas, monospace; }
+.calibration-stage-list strong { display: block; font: 12px/1.5 Consolas, monospace; }
+.calibration-stage-list small { display: block; margin-top: 4px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.calibration-stage-list b { font: 9px Consolas, monospace; }
+.calibration-stage-result { min-height: 260px; padding: 18px; }
+.calibration-stage-result p { color: var(--muted); font: 12px/1.6 Consolas, monospace; }
+.calibration-stage-result a { color: var(--rice-light); font: 11px Consolas, monospace; }
+.calibration-stage-table { overflow: auto; max-height: 460px; margin: 18px 0; }
+.calibration-stage-table table { width: 100%; border-collapse: collapse; font: 11px/1.6 Consolas, monospace; }
+.calibration-stage-table th, .calibration-stage-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; min-width: 90px; max-width: 250px; overflow-wrap: anywhere; }
+.calibration-stage-table th { position: sticky; top: 0; background: #222930; color: var(--rice-light); }
+.calibration-stage-table td { color: var(--text); }
+.calibration-output-details > summary { padding: 14px 18px; color: var(--muted); cursor: pointer; font: 10px Consolas, monospace; }
 .calibration-output-list,
 .calibration-quality-list { min-height: 285px; max-height: 460px; overflow: auto; padding: 10px 18px; }
 .calibration-output-row { min-height: 52px; display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 14px; border-bottom: 1px solid #333b45; }
@@ -659,6 +679,7 @@ select:focus-visible {
 .transfer-row span { color: var(--muted); font: 11px Consolas, "SFMono-Regular", monospace; }
 .transfer-row b { color: var(--green); font: 10px Consolas, "SFMono-Regular", monospace; }
 .review-session-tools { display: flex; align-items: end; gap: 10px; }
+#phaseStaggerHint { color: var(--muted); font: 10px/1.5 Consolas, monospace; text-transform: none; letter-spacing: normal; }
 .review-session-tools label { display: grid; gap: 6px; color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
 .review-session-tools select { min-width: 420px; min-height: 38px; padding: 0 10px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; }
 

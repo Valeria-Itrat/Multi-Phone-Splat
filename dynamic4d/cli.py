@@ -13,11 +13,15 @@ from .official_4dgs import export_official_4dgs_timeline, train_official_4dgs
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generic calibrated multi-view 4D preprocessing")
-    parser.add_argument("command", choices=["audit", "prepare", "static", "dynamic", "export"])
+    parser.add_argument("command", choices=["audit", "prepare", "static", "dynamic", "export", "train"])
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     config_path = args.config.resolve()
     config = read_json(config_path)
+    if args.command == "train":
+        from .splat_generation import generate_splat
+        print(json.dumps(generate_splat(config), indent=2))
+        return 0
     calibration = Path(config["calibrationSummary"]).resolve()
     output = Path(config["outputDirectory"]).resolve()
     cameras = load_calibration(calibration)

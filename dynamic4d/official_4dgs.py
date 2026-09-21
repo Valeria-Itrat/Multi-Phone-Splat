@@ -160,6 +160,7 @@ def train_official_4dgs(
     command.extend([
         "-s", str(dataset_root), "--model_path", str(model_dir),
         "--expname", output_dir.parent.name, "--configs", str(config_path),
+        "--port", str(int(options.get("port", 6009))),
         "--test_iterations", str(iterations), "--save_iterations", str(iterations),
         "--checkpoint_iterations", *[str(value) for value in checkpoint_iterations], "--quiet",
     ])

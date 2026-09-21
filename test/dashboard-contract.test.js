@@ -77,7 +77,7 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.36/);
+  assert.match(html, /app\.js\?v=0\.2\.45/);
   assert.match(html, /id="deselectAllPhonesBtn"/);
   assert.match(app, /function deselectAllPhones\(\)/);
 });
@@ -287,20 +287,16 @@ test('splat generation explicitly selects capture session and frame scope', () =
 });
 
 test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => {
-  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'dynamic4dRunSelect', 'dynamic4dCameraSelection', 'dynamic4dIncludedCameraCount', 'dynamic4dSyncLimit', 'prepareDynamic4d', 'initializeDynamic4dCanonical', 'dynamic4dCanonicalFrame', 'dynamic4dMinimumPoints', 'dynamic4dValidationCamera', 'trainDynamic4d', 'dynamic4dIterations', 'dynamic4dDownscale', 'dynamic4dGeometry', 'dynamic4dDynamicSync', 'dynamic4dDatasetStatus', 'dynamic4dStaticStatus', 'dynamic4dDynamicStatus']) {
+  for (const id of ['dynamic4dDynamicSession', 'dynamic4dCalibration', 'splatGeometrySource', 'splatTrainingModel', 'splatTrainingFrame', 'trainDynamic4d', 'splatGenerationStatus']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/dynamic4d\/run/);
-  assert.match(app, /excludedCameraIds/);
-  assert.match(app, /pipeline === 'full-scene-4dgs'/);
-  assert.ok((html.match(/data-tooltip=/g) || []).length >= 15);
-  assert.match(html, /class="dynamic4d-step"/);
-  assert.match(html, /class="compact-actions"/);
-  assert.match(html, /HUST 4DGaussians \/ HexPlane/);
-  assert.match(html, /BUILD COLMAP DATASET/);
-  assert.match(html, /TRAIN OFFICIAL 4DGS/);
-  assert.match(html, /id="dynamic4dHoldOutValidation"/);
-  assert.match(html, /id="exportDynamic4dTimeline"/);
+  assert.match(html, /OFFICIAL 3DGS \/ ONE FRAME/);
+  assert.match(html, /OFFICIAL 4DGS \/ ALL FRAMES/);
+  assert.doesNotMatch(html, /id="(?:prepareDynamic4d|dynamic4dRunSelect|dynamic4dSyncLimit|dynamic4dQualityOverride|dynamic4dCameraSelection)"/);
+  assert.match(server, /runSplatGeneration/);
+  assert.match(html, /id="official3dgsRoot"/);
+  assert.match(html, /id="official3dgsPython"/);
   assert.match(server, /temporalPlyDirectory/);
   assert.match(server, /dynamicTemporalVariants/);
   assert.match(server, /iterations:String\(report\.iterations\)/);
@@ -325,6 +321,11 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(html, /cuda-splat-viewer\.js/);
   assert.match(server, /dynamic:\$\{run\.runId\}/);
   assert.match(server, /COLMAP DATASET DIAGNOSTIC/);
+  assert.match(html, /id="superSplatFrame"/);
+  assert.match(app, /\/supersplat\/index\.html\?sequence=/);
+  assert.match(server, /function superSplatSequence/);
+  assert.match(server, /\/api\/supersplat\/sequence/);
+  assert.match(server, /SUPERSPLAT_DIST/);
   assert.doesNotMatch(html, /CAPTURE EMPTY RIG|DIFF TEST|DIFF ALL|dynamic4dBackgroundSession/);
   assert.doesNotMatch(app, /captureDynamic4dBackground|testDynamic4dMask|generateDynamic4dMasks|showDynamic4dFrame/);
   assert.doesNotMatch(server, /\/api\/dynamic4d\/(background|preview)|mask-preview|visual-hull|foreground-static/);
@@ -340,18 +341,13 @@ test('official HUST 4DGaussians workflow exports calibrated COLMAP data', () => 
   assert.match(colmapExporter, /triangulate_fixed_poses/);
   assert.doesNotMatch(colmapExporter, /read_gaussian_ply|source_ply/);
   assert.match(colmapTriangulator, /fix_existing_frames\s*=\s*not refine_poses/);
-  assert.match(html, /dynamic4dColmapPoseMode/);
   assert.match(colmapTriangulator, /triangulate_points/);
   assert.match(colmapTriangulator, /write_rig/);
   assert.match(colmapTriangulator, /write_frame/);
   assert.match(colmapTriangulator, /reprojectionErrorPx/);
   assert.match(colmapTriangulator, /triangulationAngleDeg/);
   assert.match(colmapTriangulator, /cheiralityFailureRatio/);
-  assert.match(html, /dynamic4dColmapQuality/);
-  assert.match(html, /PRE-TRAINING QUALITY GATE/);
-  assert.match(app, /renderColmapQuality/);
   assert.match(server, /COLMAP quality is/);
-  assert.match(app, /qualityStatus === 'rejected'/);
   assert.doesNotMatch(server, /function da3CanonicalPly|canonicalPly\s*:/);
   assert.match(pointCloudViewer, /PLYLoader/);
   assert.match(pointCloudViewer, /addCameras/);

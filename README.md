@@ -54,6 +54,12 @@ COLMAP is also an external dependency. Install it system-wide or unpack a local
 distribution under `tools\colmap-<version>`. Local COLMAP binaries and downloaded
 archives are intentionally ignored by Git.
 
+**SuperSplat** is the embedded editor for trained 4DGS sequences in **Splat review**.
+Its manifest and temporal-frame integration is preserved in
+[`patches/supersplat`](patches/supersplat/README.md), including the exact upstream
+revision and installation/build instructions. Set `SUPERSPLAT_ROOT` to the patched
+editor repository before starting the dashboard on another machine.
+
 Depth-Anything-3 is optional when the PC is used only for capture, transfer, and
 calibration. Clone and install it before using splat generation:
 
@@ -147,6 +153,23 @@ starts, so the operator rail follows the working order without a separate
 Apply Config step. **Frame Review** includes a session selector for inspecting
 any transferred volumetric session, not only the most recent capture.
 
+**Phase stagger per phone (ms)** in Capture settings sets the delay between
+successive selected cameras in numeric camera-ID order. For example, `3` assigns
+`cam-1`, `cam-2`, and `cam-3` offsets of 0, 3, and 6 ms when all three are selected.
+Excluded cameras do not occupy a position. The default `0` retains the existing
+capture behavior. Values from 0 to 1000 ms are supported, including fractions.
+Positive values enable sensor phase alignment to each camera's own target and
+shift every capture in its sequence by the same absolute offset; offsets larger
+than one frame period do not wrap. The frame interval remains unchanged.
+The setting is saved with capture configuration; ChArUco calibration remains
+simultaneous. Raw reports and transferred frame metadata preserve the requested
+stagger separately from measured capture timestamps and timing errors.
+
+The stagger adapter uses the installed CameraScope CLI without modifying that
+external repository. Verify its scheduling logic with
+`python -m unittest discover -s test -p test_capture_stagger.py` in addition to
+`npm test`.
+
 Run the automated checks after installation:
 
 ```powershell
@@ -187,7 +210,23 @@ After transfer, **Solve Calibration** runs the auditable scripts in `scripts/cal
 
 For fast demos, the independent **DA3 Pseudo-4D** tab exposes a calibrated per-frame generator that writes only Gaussian PLY output and compact pose metadata. It does not create GLB, depth images, or videos. Its review mode keeps the free-view camera persistent, applies conservative canonical drift stabilization, prefetches upcoming PLYs, and cross-fades frame changes. It is intentionally separate from—and does not alter—the official **Splat Gen** HUST 4DGaussians/HexPlane workflow. See [docs/multi-phone-splat-workflow.md](docs/multi-phone-splat-workflow.md#pseudo-4d-da3-demo).
 
-**Splat Gen** explicitly separates capture data from camera geometry. Select an **Input Session**, choose **All Frames** or one **Single Frame**, and independently select the cam-1-referenced calibration profile. **Capture + Transfer 1 Frame** records a new synchronized instant without launching reconstruction; select the newly created session and press **Compute Splats** when ready. With **Use Calibrated Intrinsics + Extrinsics** enabled, the runner matches each prepared JPEG to its stable `cam-N` ID, scales the intrinsic matrix when the capture resolution differs, undistorts the image, and supplies DA3 with metric `world-to-camera` matrices in the `cam-1` coordinate frame. Disable the option to retain DA3's original pose-estimation mode.
+**Splat Gen** has three choices and one training action:
+
+1. Choose a transferred **Dataset** and check the **Cameras to include**. All cameras start selected; choices are remembered per dataset.
+2. Choose **COLMAP** to estimate the stationary camera rig from the dataset, or a **Calibration Profile**. Profiles are converted automatically into undistorted PINHOLE images, COLMAP cameras and a triangulated initial cloud.
+3. Choose **Official 3DGS** and a frame, or **Official 4DGS** to train on every frame.
+
+**Train** performs preparation, COLMAP export and official training in sequence. 3DGS uses the selected cameras available in the chosen timestamp; 4DGS uses the selected cameras and preserves all timestamps without filtering them by synchronization spread. Camera selection applies before COLMAP estimation or calibration conversion and before training. At least three selected views must remain per timestamp, with one timestamp containing every included camera. A failed geometry check stops training and appears in the process log. Results are available in **Splat review**. Saved calibration profiles are discovered directly from their solved camera files, including legacy camera-frame summaries and mapped AprilTag profiles. Relative paths and paths from a relocated project are resolved when the run is prepared; the original profile is preserved. A calibration currently being solved or invalidated by the staged pipeline stays unavailable.
+
+Set the repository and Python paths for each trainer in **System Config**. 3DGS uses [graphdeco-inria/gaussian-splatting](https://github.com/graphdeco-inria/gaussian-splatting); its default location is `third_party/gaussian-splatting`, with Python at `.venv-3dgs/Scripts/python.exe` in this project. Install its upstream CUDA dependencies in that environment. 4DGS uses [hustvl/4DGaussians](https://github.com/hustvl/4DGaussians) and its existing dedicated environment. Missing repositories or runtimes produce an actionable error before reconstruction starts. Automatic defaults are 4× image reduction, 30,000 iterations for 3DGS and 15,000 fine iterations for 4DGS.
+
+If COLMAP leaves cameras unregistered, Splat Gen automatically retries the same timestamp with affine DSP-SIFT, guided matching and two-view tracks. The retry uses a separate database so old matches cannot bypass the stronger extraction. Every included camera must belong to one reconstruction before training starts; selected views and timestamps are preserved. `colmap-reconstruction/registration-report.json` records both attempts and any missing cameras.
+
+For COLMAP runs, the filtered full-resolution reconstruction supplies the initial point cloud, with the same geometry quality checks as calibrated triangulation. Training images are still reduced and rectified; the cloud stays in the original camera coordinate frame. This avoids losing valid matches by reconstructing again from the smaller training images. Calibration-profile runs triangulate from their fixed calibrated poses as before.
+
+Every **Splat Gen** training creates a new folder under `captures/multi-phone-splat/dynamic4d` (or the configured output root). Folder names contain the execution time in UTC, model, geometry source, frame scope, camera count, a compact dataset reference and a random run ID. For example, `20260916T031200Z_4dgs_colmap_all_c15_20260812T165555Z_a1b2c3d4`. For datasets without a capture timestamp, the reference is a short sanitized name. `run.json` records the full dataset name and configuration. Directory creation is exclusive: a collision generates a new ID rather than reusing an existing output folder. Existing runs retain their paths. **Splat review** shows the execution time and new run ID alongside the dataset so repeated reconstructions can be distinguished. Restart the server after updating to enable the new folder naming; allow any active training to finish first.
+
+DA3's separate **Pseudo-4D Gen** panel retains its input session, frame scope, camera and calibration controls.
 
 The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
 

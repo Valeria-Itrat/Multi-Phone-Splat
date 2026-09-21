@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from .colmap_triangulation import triangulate_fixed_poses
+from .colmap_triangulation import reuse_colmap_initialization, triangulate_fixed_poses
 from .io import Camera, write_json
 
 
@@ -73,8 +73,11 @@ def export_official_4dgs_dataset(
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
     frames = dataset.get("frames", [])
     camera_ids = sorted(dataset.get("cameraIds", []), key=_camera_sort_key)
-    if len(frames) < 2 or len(camera_ids) < 3:
-        raise ValueError("Official 4DGaussians needs at least two timestamps and three calibrated cameras")
+    static_model = options.get("trainingModel") == "3dgs"
+    if len(frames) < (1 if static_model else 2) or len(camera_ids) < 3:
+        raise ValueError("Official splat generation needs three cameras and one timestamp for 3DGS or two for 4DGS")
+    if static_model and len(frames) != 1:
+        raise ValueError("Official 3DGS must receive exactly one selected frame")
     validation_id = str(options.get("validationCameraId", camera_ids[-1]))
     if validation_id not in camera_ids:
         raise ValueError(f"Validation camera is unavailable: {validation_id}")
@@ -220,15 +223,18 @@ def export_official_4dgs_dataset(
     for stale_initialization in (root / "initial-points.ply", root / "init_pt_cld.npz"):
         if stale_initialization.exists():
             stale_initialization.unlink()
-    triangulation = triangulate_fixed_poses(
-        colmap_root,
-        root,
-        canonical_frame,
-        max(100, int(options.get("minimumTriangulatedPoints", 500))),
-        str(options.get("colmapPoseMode", "fixed")),
-        float(options.get("maximumPoseRefinementM", 0.10)),
-        float(options.get("maximumPoseRefinementDeg", 5.0)),
-    )
+    minimum_points = max(100, int(options.get("minimumTriangulatedPoints", 500)))
+    if options.get("initialColmapModel"):
+        triangulation = reuse_colmap_initialization(
+            Path(options["initialColmapModel"]), colmap_root, root, canonical_frame, minimum_points, cameras,
+        )
+    else:
+        triangulation = triangulate_fixed_poses(
+            colmap_root, root, canonical_frame, minimum_points,
+            str(options.get("colmapPoseMode", "fixed")),
+            float(options.get("maximumPoseRefinementM", 0.10)),
+            float(options.get("maximumPoseRefinementDeg", 5.0)),
+        )
 
     refined_by_camera = {}
     for image_name, matrix in triangulation.get("refinedImagePoses", {}).items():
@@ -302,5 +308,11 @@ def export_official_4dgs_dataset(
             "Filtered COLMAP geometry did not pass every initialization quality check; "
             "initial-points.ply was not accepted. Review official-dataset-report.json."
         )
+    if static_model:
+        # The upstream 3DGS PLY reader requires normal properties, including
+        # when the initial cloud has no estimated normals.
+        initial = np.load(root / "init_pt_cld.npz")["data"]
+        _write_point_cloud_ply(sparse / "points3D.ply", initial[:, :3],
+                               np.clip(initial[:, 3:6] * 255, 0, 255).astype(np.uint8))
     shutil.copy2(sparse / "points3D.ply", root / "initial-points.ply")
     return report
