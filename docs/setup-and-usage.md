@@ -29,7 +29,7 @@ adb version
 ### Clone this repository
 
 ```powershell
-git clone https://github.com/rice-exp-lab/Multi-Phone-Splat.git
+git clone https://github.com/Valeria-Itrat/Multi-Phone-Splat.git
 cd Multi-Phone-Splat
 ```
 

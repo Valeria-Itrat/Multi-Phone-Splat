@@ -16,7 +16,7 @@ A local dashboard for synchronized multi-phone capture, camera calibration, and
 On Windows, install **Git**, **Node.js 20+**, and **Python 3.11+**:
 
 ```powershell
-git clone https://github.com/rice-exp-lab/Multi-Phone-Splat.git
+git clone https://github.com/Valeria-Itrat/Multi-Phone-Splat.git
 cd Multi-Phone-Splat
 npm ci
 npm start
