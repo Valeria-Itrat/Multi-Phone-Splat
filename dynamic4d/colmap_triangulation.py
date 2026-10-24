@@ -79,9 +79,16 @@ def _write_filtered_ply(path: Path, reconstruction: Any, point_ids: list[int]) -
     path.write_text("\n".join(lines) + "\n", encoding="ascii")
 
 
-def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[str, Any]:
+def _quality_assessment(
+    metrics: dict[str, Any], minimum_points: int, *, fixed_calibration: bool = False,
+) -> dict[str, Any]:
     minimum_camera_points = max(20, minimum_points // max(1, len(metrics.get("perCamera", [])) * 2))
     weakest_camera = min((camera["pointCount"] for camera in metrics.get("perCamera", [])), default=0)
+    # Fixed calibrated poses already share a world frame. Disconnected groups
+    # of scene features do not introduce the independent gauges that they do
+    # when estimating/refining camera poses. Each camera still needs strong
+    # multi-view support and must pass all the point/reprojection checks.
+    graph_supported = fixed_calibration or metrics["cameraGraphConnected"]
     checks = [
         {"id": "point-count", "label": "Triangulated point count", "value": metrics["pointCount"], "threshold": minimum_points,
          "status": "pass" if metrics["pointCount"] >= minimum_points else "fail"},
@@ -97,9 +104,11 @@ def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[st
          "status": "pass" if metrics["cheiralityFailureRatio"] == 0 else "warn" if metrics["cheiralityFailureRatio"] < 0.005 else "fail", "unit": "ratio"},
         {"id": "triangulation-angle", "label": "Median triangulation angle", "value": metrics["triangulationAngleDeg"]["median"], "threshold": 2.0,
          "status": "pass" if metrics["triangulationAngleDeg"]["median"] >= 2.0 else "warn" if metrics["triangulationAngleDeg"]["median"] >= 1.0 else "fail", "unit": "deg"},
-        {"id": "camera-connectivity", "label": "Strong camera graph", "value": metrics["minimumStrongPairDegree"], "threshold": 2,
-         "status": "pass" if metrics["cameraGraphConnected"] and metrics["minimumStrongPairDegree"] >= 2 else
-                   "warn" if metrics["cameraGraphConnected"] and metrics["minimumStrongPairDegree"] >= 1 else "fail", "unit": "links"},
+        {"id": "camera-connectivity", "label": "Strong support per calibrated camera" if fixed_calibration else "Strong camera graph",
+         "value": metrics["minimumStrongPairDegree"], "threshold": 2,
+         "status": "pass" if graph_supported and metrics["minimumStrongPairDegree"] >= 2 else
+                   "warn" if graph_supported and metrics["minimumStrongPairDegree"] >= 1 else "fail", "unit": "links",
+         "graphConnected": metrics["cameraGraphConnected"], "connectedGraphRequired": not fixed_calibration},
         {"id": "camera-coverage", "label": "Points in weakest camera", "value": weakest_camera, "threshold": minimum_camera_points,
          "status": "pass" if weakest_camera >= minimum_camera_points else "fail", "unit": "points"},
     ]
@@ -107,6 +116,9 @@ def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[st
     return {
         "status": status,
         "trainingRecommended": status == "ready",
+        "fixedCalibration": fixed_calibration,
+        "notes": ["Scene-feature groups use the common calibrated frame; camera poses remain fixed."]
+                 if fixed_calibration and not metrics["cameraGraphConnected"] else [],
         "checks": checks,
         "summary": "Geometry is suitable for a quality training run." if status == "ready" else
                    "Review warnings before spending time on training." if status == "warning" else
@@ -114,7 +126,9 @@ def _quality_assessment(metrics: dict[str, Any], minimum_points: int) -> dict[st
     }
 
 
-def _reconstruction_metrics(reconstruction: Any, point_ids: list[int], minimum_points: int) -> dict[str, Any]:
+def _reconstruction_metrics(
+    reconstruction: Any, point_ids: list[int], minimum_points: int, *, fixed_calibration: bool = False,
+) -> dict[str, Any]:
     errors: list[float] = []
     angles: list[float] = []
     per_camera: dict[int, dict[str, Any]] = {}
@@ -225,19 +239,20 @@ def _reconstruction_metrics(reconstruction: Any, point_ids: list[int], minimum_p
         "perCamera": sorted(cameras, key=lambda row: row["imageName"]),
         "perCameraPair": sorted(pairs, key=lambda row: (row["leftCamera"], row["rightCamera"])),
     }
-    metrics["quality"] = _quality_assessment(metrics, minimum_points)
+    metrics["quality"] = _quality_assessment(metrics, minimum_points, fixed_calibration=fixed_calibration)
     return metrics
 
 
 def reuse_colmap_initialization(
     model_path: Path, colmap_root: Path, dataset_root: Path, frame_index: int,
     minimum_points: int, cameras: dict[str, Any],
+    *, rectified_cameras: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Keep the full-resolution SfM cloud in the same world frame as exported poses."""
     import pycolmap
 
     reconstruction = pycolmap.Reconstruction(model_path)
-    source_images = {Path(reconstruction.images[image_id].name).stem: reconstruction.images[image_id]
+    source_images = {Path(reconstruction.images[image_id].name).stem.removeprefix(f"f{frame_index:06d}_"): reconstruction.images[image_id]
                      for image_id in reconstruction.reg_image_ids()}
     if set(source_images) != set(cameras):
         raise ValueError("COLMAP initialization cameras do not match the training rig")
@@ -245,9 +260,41 @@ def reuse_colmap_initialization(
         if not np.allclose(image.cam_from_world().matrix(), cameras[camera_id].world_to_camera[:3], atol=1e-8, rtol=0):
             raise ValueError(f"COLMAP initialization pose does not match {camera_id}")
 
+    source_model = model_path
+    remapping = {}
+    if rectified_cameras is not None:
+        if set(rectified_cameras) != set(cameras):
+            raise ValueError("Rectified initialization cameras do not match the training rig")
+        if len({image.camera_id for image in source_images.values()}) != len(source_images):
+            raise ValueError("Rectified initialization requires one intrinsic model per camera")
+        for camera_id, image in source_images.items():
+            source_camera = reconstruction.cameras[image.camera_id]
+            target = rectified_cameras[camera_id]
+            if source_camera.model_name != "PINHOLE" or np.any(target.distortion):
+                raise ValueError("Initialization pixel remapping requires rectified PINHOLE cameras")
+            if not np.allclose(target.world_to_camera, cameras[camera_id].world_to_camera, atol=1e-8, rtol=0):
+                raise ValueError(f"Rectified initialization pose does not match {camera_id}")
+            old_params = source_camera.params.copy()
+            old_size = [source_camera.width, source_camera.height]
+            new_params = np.array([target.matrix[0, 0], target.matrix[1, 1],
+                                   target.matrix[0, 2], target.matrix[1, 2]])
+            # Both images are rectified. Preserve each observation's camera ray,
+            # including principal-point shifts introduced by OpenCV at each size.
+            for point in image.points2D:
+                point.xy = (point.xy - old_params[2:]) / old_params[:2] * new_params[:2] + new_params[2:]
+            source_camera.width, source_camera.height = target.image_size
+            source_camera.params = new_params
+            remapping[camera_id] = {"sourceImageSize": old_size, "trainingImageSize": list(target.image_size),
+                                    "sourceParams": old_params.tolist(), "trainingParams": new_params.tolist()}
+        reconstruction.update_point_3d_errors()
+        model_path = dataset_root / "scaled-initialization-model"
+        model_path.mkdir(parents=True, exist_ok=True)
+        reconstruction.write(model_path)
+
     raw_ids = sorted(reconstruction.point3D_ids())
     point_ids, filtering = _filter_point_ids(reconstruction, raw_ids)
-    metrics = _reconstruction_metrics(reconstruction, point_ids, minimum_points)
+    metrics = _reconstruction_metrics(reconstruction, point_ids, minimum_points,
+                                     fixed_calibration=rectified_cameras is not None)
     sparse = colmap_root / "sparse" / "0"
     _write_filtered_ply(sparse / "points3D.ply", reconstruction, point_ids)
     # Exported rectified images have no 2D observations. Do not attach tracks
@@ -262,10 +309,12 @@ def reuse_colmap_initialization(
         xyz = np.asarray([reconstruction.point3D(point_id).xyz for point_id in point_ids], np.float32)
         rgb = np.asarray([reconstruction.point3D(point_id).color for point_id in point_ids], np.float32) / 255.0
         np.savez_compressed(dataset_root / "init_pt_cld.npz", data=np.concatenate([xyz, rgb], axis=1))
-    return {**metrics, "backend": "pycolmap/reused-sfm-reconstruction", "frameIndex": frame_index,
+    return {**metrics, "backend": ("pycolmap/reused-full-resolution-fixed-calibration" if remapping else
+                                   "pycolmap/reused-sfm-reconstruction"), "frameIndex": frame_index,
             "imageCount": len(source_images), "rawPointCount": len(raw_ids), "filtering": filtering,
             "model": str(model_path.resolve()), "poseMode": "fixed", "maximumPoseDrift": 0.0,
-            "refinedImagePoses": {}, "reprojectionImageScale": "source"}
+            "refinedImagePoses": {}, "reprojectionImageScale": "training" if remapping else "source",
+            "sourceModel": str(source_model.resolve()), "pixelRemapping": remapping}
 
 
 def _canonical_image_names(images_path: Path, frame_index: int) -> list[str]:
@@ -359,6 +408,8 @@ def triangulate_fixed_poses(
     database.close()
 
     extraction = pycolmap.FeatureExtractionOptions()
+    # Bound concurrent full-resolution image work on high-core-count lab PCs.
+    extraction.num_threads = 4
     extraction.sift.max_num_features = 16_384
     extraction.sift.peak_threshold = 0.004
     pycolmap.extract_features(
@@ -369,6 +420,7 @@ def triangulate_fixed_poses(
         device=pycolmap.Device.cpu,
     )
     matching = pycolmap.FeatureMatchingOptions()
+    matching.num_threads = 4
     matching.guided_matching = True
     matching.sift.max_ratio = 0.9
     verification = pycolmap.TwoViewGeometryOptions()
@@ -424,7 +476,7 @@ def triangulate_fixed_poses(
     text_model.mkdir(parents=True, exist_ok=True)
     triangulated.write_text(text_model)
     shutil.copy2(text_model / "points3D.txt", source_sparse / "points3D.txt")
-    metrics = _reconstruction_metrics(triangulated, point_ids, minimum_points)
+    metrics = _reconstruction_metrics(triangulated, point_ids, minimum_points, fixed_calibration=not refine_poses)
     if not refinement_accepted:
         metrics["quality"]["checks"].append({
             "id": "pose-refinement-drift", "label": "Maximum calibrated-pose refinement",

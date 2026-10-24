@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Robustly filter ChArUco views per camera/pose for a k1-only camera model."""
+"""Robustly filter ChArUco views per camera/pose for k1 or k1+k2 models."""
 
 from __future__ import annotations
 
@@ -11,22 +11,19 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from common import selected_charuco_observations
+from common import calibration_model_flags, radial_parameter_names, selected_charuco_observations
 
 
-FLAGS = cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3
-
-
-def calibrate(rows, board, image_size):
+def calibrate(rows, board, image_size, model="pinhole_k1"):
     corners = [np.asarray(row["charucoCorners"], np.float32).reshape(-1, 1, 2) for row in rows]
     ids = [np.asarray(row["charucoIds"], np.int32).reshape(-1, 1) for row in rows]
     value = cv2.aruco.calibrateCameraCharucoExtended(
-        corners, ids, board, image_size, None, None, flags=FLAGS
+        corners, ids, board, image_size, None, None, flags=calibration_model_flags(model)
     )
     rms, matrix, distortion = value[:3]
     per_view = np.asarray(value[7], np.float64).reshape(-1)
     d = np.asarray(distortion, np.float64).reshape(-1)
-    params = [float(matrix[0, 0]), float(matrix[1, 1]), float(matrix[0, 2]), float(matrix[1, 2]), float(d[0])]
+    params = [float(matrix[0, 0]), float(matrix[1, 1]), float(matrix[0, 2]), float(matrix[1, 2]), *[float(v) for v in d[:len(radial_parameter_names(model)) - 4]]]
     return float(rms), matrix, d, per_view, params
 
 
@@ -64,7 +61,7 @@ def is_geometrically_unique(index, rows, image_size, full_coverage):
     return bool(reasons), reasons
 
 
-def stability(rows, board, image_size, camera_seed, samples=30, fraction=0.70):
+def stability(rows, board, image_size, camera_seed, samples=30, fraction=0.70, model="pinhole_k1"):
     rng = np.random.default_rng(camera_seed)
     count = max(8, int(round(len(rows) * fraction)))
     values = []
@@ -72,7 +69,7 @@ def stability(rows, board, image_size, camera_seed, samples=30, fraction=0.70):
     for _ in range(samples):
         indices = np.sort(rng.choice(len(rows), count, replace=False))
         try:
-            _rms, _m, _d, _per, params = calibrate([rows[i] for i in indices], board, image_size)
+            _rms, _m, _d, _per, params = calibrate([rows[i] for i in indices], board, image_size, model)
             if np.all(np.isfinite(params)):
                 values.append(params)
             else:
@@ -80,7 +77,7 @@ def stability(rows, board, image_size, camera_seed, samples=30, fraction=0.70):
         except cv2.error:
             failures += 1
     values = np.asarray(values, np.float64)
-    names = ("fx", "fy", "cx", "cy", "k1")
+    names = radial_parameter_names(model)
     result = {"successful": len(values), "failures": failures, "subsetSize": count, "parameters": {}}
     for i, name in enumerate(names):
         p05, p95 = np.percentile(values[:, i], [5, 95])
@@ -94,6 +91,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path, required=True)
     parser.add_argument("--min-corners", type=int, default=8)
+    parser.add_argument("--model", choices=("pinhole_k1", "pinhole_k1_k2"), default="pinhole_k1")
     parser.add_argument("--absolute-threshold-px", type=float, default=1.2)
     parser.add_argument("--sigma", type=float, default=3.0)
     parser.add_argument("--max-reject-fraction", type=float, default=0.15)
@@ -106,7 +104,7 @@ def main() -> int:
     grouped = defaultdict(list)
     for row in observations:
         grouped[row["cameraId"]].append(row)
-    payload = {"sessionId": session["id"], "model": "pinhole_k1", "filterScope": "camera_and_pose", "policy": vars(args).copy(), "cameras": {}}
+    payload = {"sessionId": session["id"], "model": args.model, "flags": calibration_model_flags(args.model), "filterScope": "camera_and_pose", "policy": vars(args).copy(), "cameras": {}}
     payload["policy"]["session"] = str(session_path)
     payload["policy"]["output"] = None if args.output is None else str(args.output)
     print("camera input accepted review rejected rmsBefore rmsAfter hullBefore hullAfter gridBefore gridAfter fxSpanBefore fxSpanAfter")
@@ -114,16 +112,16 @@ def main() -> int:
         camera_id = camera["id"]
         original = grouped[camera_id]
         image_size = tuple(original[0]["imageSize"])
-        before_rms, before_matrix, before_d, before_per, before_params = calibrate(original, board, image_size)
+        before_rms, before_matrix, before_d, before_per, before_params = calibrate(original, board, image_size, args.model)
         before_coverage = coverage(original, image_size)
-        before_stability = stability(original, board, image_size, 20260814 + camera_number)
+        before_stability = stability(original, board, image_size, 20260814 + camera_number, model=args.model)
         active = list(original)
         rejected = []
         review = []
         max_rejections = max(1, int(np.floor(len(original) * args.max_reject_fraction)))
         passes = []
         for iteration in range(args.iterations):
-            rms, _matrix, _dist, errors, _params = calibrate(active, board, image_size)
+            rms, _matrix, _dist, errors, _params = calibrate(active, board, image_size, args.model)
             median = float(np.median(errors))
             mad = float(np.median(np.abs(errors - median)))
             robust_sigma = 1.4826 * mad
@@ -156,9 +154,9 @@ def main() -> int:
                 break
             for index in sorted(remove_indices, reverse=True):
                 del active[index]
-        after_rms, after_matrix, after_d, after_per, after_params = calibrate(active, board, image_size)
+        after_rms, after_matrix, after_d, after_per, after_params = calibrate(active, board, image_size, args.model)
         after_coverage = coverage(active, image_size)
-        after_stability = stability(active, board, image_size, 20260814 + camera_number)
+        after_stability = stability(active, board, image_size, 20260814 + camera_number, model=args.model)
         before_focal_span = max(
             before_stability["parameters"]["fx"]["relativeSpanPercent"],
             before_stability["parameters"]["fy"]["relativeSpanPercent"],
@@ -172,7 +170,7 @@ def main() -> int:
             review.extend([{**entry, "decision": "review_stability_rollback"} for entry in rejected])
             rejected = []
             active = list(original)
-            after_rms, after_matrix, after_d, after_per, after_params = calibrate(active, board, image_size)
+            after_rms, after_matrix, after_d, after_per, after_params = calibrate(active, board, image_size, args.model)
             after_coverage = coverage(active, image_size)
             after_stability = before_stability
         accepted = [{"poseIndex": int(row["poseIndex"]), "cornerCount": int(row["charucoCornerCount"]), "path": row["path"], "rmsPx": float(error)} for row, error in zip(active, after_per)]
@@ -180,13 +178,14 @@ def main() -> int:
             "inputViews": len(original), "acceptedViews": accepted, "reviewViews": review, "rejectedViews": rejected,
             "stabilityGate": {"accepted": stability_accepted, "maximumAllowedDegradationFraction": 0.10},
             "passes": passes,
-            "before": {"rmsPx": before_rms, "cameraMatrix": before_matrix.tolist(), "distortion": before_d.tolist(), "parameters": dict(zip(("fx","fy","cx","cy","k1"), before_params)), "coverage": before_coverage, "stability": before_stability},
-            "after": {"rmsPx": after_rms, "cameraMatrix": after_matrix.tolist(), "distortion": after_d.tolist(), "parameters": dict(zip(("fx","fy","cx","cy","k1"), after_params)), "coverage": after_coverage, "stability": after_stability},
+            "before": {"rmsPx": before_rms, "cameraMatrix": before_matrix.tolist(), "distortion": before_d.tolist(), "parameters": dict(zip(radial_parameter_names(args.model), before_params)), "coverage": before_coverage, "stability": before_stability},
+            "after": {"rmsPx": after_rms, "cameraMatrix": after_matrix.tolist(), "distortion": after_d.tolist(), "parameters": dict(zip(radial_parameter_names(args.model), after_params)), "coverage": after_coverage, "stability": after_stability},
         }
         bspan=before_stability['parameters']['fx']['relativeSpanPercent']; aspan=after_stability['parameters']['fx']['relativeSpanPercent']
         print(f"{camera_id} {len(original)} {len(active)} {len(review)} {len(rejected)} {before_rms:.3f} {after_rms:.3f} "
               f"{100*before_coverage['hullFraction']:.1f} {100*after_coverage['hullFraction']:.1f} {before_coverage['gridCells4x3']} {after_coverage['gridCells4x3']} {bspan:.2f} {aspan:.2f}")
-    output = args.output or session_path.parent / "analysis" / "intrinsic-k1-filtered-diagnostic.json"
+    model_label = "k1-k2" if args.model == "pinhole_k1_k2" else "k1"
+    output = args.output or session_path.parent / "analysis" / f"intrinsic-{model_label}-filtered-diagnostic.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"Wrote: {output.resolve()}")

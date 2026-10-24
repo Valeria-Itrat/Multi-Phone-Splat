@@ -2,10 +2,10 @@
   "name": "multi-phone-splat-console",
   "version": "0.2.0",
   "private": true,
-  "description": "Local CameraScope capture and 4D Gaussian splat control console",
+  "description": "Synchronized multi-phone capture, calibration, and 3D/4D Gaussian splat reconstruction",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test",
+    "test": "node scripts/run_tests.js",
     "test:dynamic4d": ".venv-calibration\\Scripts\\python.exe -m unittest discover -s test -p test_dynamic4d.py"
   },
   "engines": {

@@ -105,7 +105,7 @@ class SplatGenerationTests(unittest.TestCase):
                          patch('dynamic4d.splat_generation.export_official_4dgs_dataset', return_value={'ready': True}) as export, \
                          patch('dynamic4d.splat_generation.train_official_3dgs') as train3, \
                          patch('dynamic4d.splat_generation.train_official_4dgs') as train4:
-                        generate_splat({'trainingModel': model, 'poseSource': source, 'frameIndex': 8,
+                        generate_splat({'trainingModel': model, 'poseSource': source, 'frameIndex': 8, 'downscale': 3,
                                         'dynamicSession': str(root), 'calibrationSummary': str(root / 'profile.json'),
                                         'outputDirectory': str(root / 'out'), 'training': {}})
                         dataset = json.loads(export.call_args.args[0].read_text())
@@ -116,6 +116,7 @@ class SplatGenerationTests(unittest.TestCase):
                         self.assertEqual(train3.called, model == '3dgs')
                         self.assertEqual(train4.called, model == '4dgs')
                         self.assertEqual(export.call_args.args[3]['colmapPoseMode'], 'fixed')
+                        self.assertEqual(export.call_args.args[3]['downscale'], 3)
                         self.assertEqual(bool(export.call_args.args[3]['initialColmapModel']), source == 'colmap')
 
     def test_camera_exclusion_reaches_geometry_and_training_for_all_four_routes(self):
@@ -148,6 +149,7 @@ class SplatGenerationTests(unittest.TestCase):
                         self.assertEqual([frame['frameIndex'] for frame in dataset['frames']], [8] if model == '3dgs' else [7, 8, 9])
                         self.assertTrue(all({view['cameraId'] for view in frame['views']} == set(included) for frame in dataset['frames']))
                         self.assertEqual(set(export.call_args.args[1]), set(included))
+                        self.assertEqual(export.call_args.args[3]['downscale'], 4)
                         if pose_source == 'colmap':
                             self.assertEqual(set(estimate.call_args.args[0].camera_ids), set(included))
                             self.assertTrue(all('cam-3' not in frame.images for frame in estimate.call_args.args[0].frames))
@@ -157,6 +159,11 @@ class SplatGenerationTests(unittest.TestCase):
             partial = CaptureSession(root, (*frames[:2], original.frames[2]), session.camera_ids)
             with self.assertRaisesRegex(ValueError, 'each frame: \\[9\\]'):
                 select_training_session(partial, '4dgs', None, included)
+
+    def test_invalid_resolution_stops_before_loading_or_training(self):
+        for downscale in (None, 0, 5, -1, 1.5, True, '3'):
+            with self.subTest(downscale=downscale), self.assertRaisesRegex(ValueError, 'resolution'):
+                generate_splat({'downscale': downscale})
 
     def test_reused_colmap_cloud_validates_radial_geometry_and_pose_alignment(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -14,6 +14,16 @@ from .colmap_triangulation import reuse_colmap_initialization, triangulate_fixed
 from .io import Camera, write_json
 
 
+class InitializationQualityError(RuntimeError):
+    def __init__(self, report: dict[str, Any]):
+        self.report = report
+        checks = report["triangulation"]["quality"].get("checks", [])
+        details = "; ".join(f"{check['label']}: {check['value']} (threshold {check['threshold']})"
+                            for check in checks if check["status"] != "pass")
+        super().__init__("Filtered COLMAP geometry did not pass every initialization quality check; "
+                         f"initial-points.ply was not accepted. {details}. Review official-dataset-report.json.")
+
+
 def _camera_sort_key(camera_id: str) -> tuple[int, str]:
     try:
         return int(camera_id.rsplit("-", 1)[1]), camera_id
@@ -235,6 +245,46 @@ def export_official_4dgs_dataset(
             float(options.get("maximumPoseRefinementM", 0.10)),
             float(options.get("maximumPoseRefinementDeg", 5.0)),
         )
+        insufficient_points = triangulation["pointCount"] < minimum_points
+        insufficient_camera_support = any(
+            check["id"] in {"camera-coverage", "camera-connectivity"} and check["status"] != "pass"
+            for check in triangulation["quality"].get("checks", [])
+        )
+        if (downscale > 1 and options.get("colmapPoseMode", "fixed") == "fixed"
+                and (insufficient_points or insufficient_camera_support)):
+            retry_reason = ("insufficient-points-at-training-resolution" if insufficient_points else
+                            "insufficient-camera-support-at-training-resolution")
+            print(f"Initialization has {triangulation['pointCount']}/{minimum_points} points "
+                  f"and camera support is {'insufficient' if insufficient_camera_support else 'sufficient'}; "
+                  "retrying features at source resolution with fixed calibration", flush=True)
+            write_json(output_dir / "initialization-training-resolution-report.json", triangulation)
+            retry_dir = output_dir / "initialization-full-resolution"
+            canonical_dataset = {**dataset, "frames": [frame for frame in frames
+                                  if int(frame["frameIndex"]) == canonical_frame], "frameCount": 1}
+            retry_dataset = retry_dir / "source-dataset.json"
+            write_json(retry_dataset, canonical_dataset)
+            try:
+                source_report = export_official_4dgs_dataset(retry_dataset, cameras, retry_dir, {
+                    **options, "downscale": 1, "trainingModel": "3dgs", "holdOutValidationCamera": False,
+                })
+            except InitializationQualityError as error:
+                # Pixel errors at source size are not comparable to training-size
+                # thresholds. Remap the observations, then run every check again.
+                source_report = error.report
+            original_count = triangulation["pointCount"]
+            triangulation = reuse_colmap_initialization(
+                Path(source_report["triangulation"]["model"]), colmap_root, root, canonical_frame,
+                minimum_points, {camera_id: cameras[camera_id] for camera_id in camera_ids},
+                rectified_cameras=scaled_cameras,
+            )
+            triangulation["resolutionRetry"] = {
+                "reason": retry_reason,
+                "originalPointCount": original_count, "minimumPointCount": minimum_points,
+                "sourceReport": str((retry_dir / "official-dataset-report.json").resolve()),
+                "sourceImageSize": source_report["imageSize"], "trainingImageSize": [width, height],
+            }
+            print(f"Source-resolution initialization: {triangulation['pointCount']} points; "
+                  f"training-size quality {triangulation['quality']['status']}", flush=True)
 
     refined_by_camera = {}
     for image_name, matrix in triangulation.get("refinedImagePoses", {}).items():
@@ -304,10 +354,7 @@ def export_official_4dgs_dataset(
     }
     write_json(output_dir / "official-dataset-report.json", report)
     if not report["initialPointCloudAccepted"]:
-        raise RuntimeError(
-            "Filtered COLMAP geometry did not pass every initialization quality check; "
-            "initial-points.ply was not accepted. Review official-dataset-report.json."
-        )
+        raise InitializationQualityError(report)
     if static_model:
         # The upstream 3DGS PLY reader requires normal properties, including
         # when the initial cloud has no estimated normals.

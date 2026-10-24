@@ -123,6 +123,11 @@ def validate_training_runtime(model: str, options: dict[str, Any]) -> None:
         raise ValueError(f"Official {model.upper()} repository is unavailable: {repository}. Configure its path in SYSTEM CONFIG.")
     modules = "import torch; import simple_knn._C; import diff_gaussian_rasterization"
     modules += "; assert torch.cuda.is_available(), 'CUDA is unavailable'"
+    if model == "3dgs":
+        modules += ("; import utils.graphics_utils as graphics"
+                    "; from scene.dataset_readers import CameraInfo"
+                    "; assert getattr(graphics, 'PRINCIPAL_POINT_SUPPORT', 0) == 1 and {'cx', 'cy'}.issubset(CameraInfo._fields), "
+                    "'Apply patches/gaussian-splatting/principal-point.patch before training'")
     result = subprocess.run([str(options["pythonExecutable"]), "-c", modules], cwd=repository,
                             capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode:
@@ -154,6 +159,7 @@ def train_official_3dgs(report: dict[str, Any], output: Path, options: dict[str,
     if not ply.is_file():
         raise RuntimeError(f"Official 3DGS did not produce its final PLY: {ply}")
     result = {"status": "complete", "backend": "graphdeco-inria/gaussian-splatting", "mode": "official-3dgs",
+              "cameraProjection": "colmap-principal-point-v1",
               "frameCount": 1, "frameIndex": report["canonicalFrameIndex"], "iterations": iterations,
               "canonicalPly": str(ply.resolve()), "modelDirectory": str(model_dir.resolve()),
               "datasetRoot": report["colmapRoot"], "trainingLog": str(log_path.resolve()),
@@ -163,6 +169,9 @@ def train_official_3dgs(report: dict[str, Any], output: Path, options: dict[str,
 
 
 def generate_splat(config: dict[str, Any]) -> dict[str, Any]:
+    downscale = config.get("downscale", 4)
+    if isinstance(downscale, bool) or not isinstance(downscale, int) or downscale not in (1, 2, 3, 4):
+        raise ValueError("Choose an image resolution: original, 1/2, 1/3 or 1/4")
     model = config["trainingModel"]
     options = config["training"]
     source = CaptureSession.load(Path(config["dynamicSession"]))
@@ -199,7 +208,7 @@ def generate_splat(config: dict[str, Any]) -> dict[str, Any]:
     print('SPLAT_STAGE:dataset', flush=True)
     report = export_official_4dgs_dataset(dataset_path, cameras, output / "official-4dgs", {
         "trainingModel": model, "frameIndex": canonical.index, "colmapPoseMode": "fixed",
-        "holdOutValidationCamera": False, "downscale": 4, "minimumTriangulatedPoints": 500,
+        "holdOutValidationCamera": False, "downscale": downscale, "minimumTriangulatedPoints": 500,
         "initialColmapModel": str(output / "colmap-reconstruction" / "registered-model") if pose_source == "colmap" else None,
     })
     print('SPLAT_STAGE:training', flush=True)

@@ -69,6 +69,7 @@
         <nav class="calibration-tabs" aria-label="Calibration sections">
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
           <button data-calibration-tab="results">SOLVE CALIBRATION</button>
+          <button data-calibration-tab="poses">CALIBRATE POSES</button>
         </nav>
 
         <div class="calibration-panel active" data-calibration-panel="charuco">
@@ -86,7 +87,7 @@
                 <label>ROWS<input id="charucoSquaresY" type="number" min="3" max="30" value="11"></label>
                 <label>SQUARE LENGTH (M)<input id="charucoSquareLength" type="number" min="0.001" max="2" step="0.001" value="0.067"></label>
                 <label>MARKER LENGTH (M)<input id="charucoMarkerLength" type="number" min="0.001" max="2" step="0.001" value="0.050"></label>
-                <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option></select></label>
+                <label class="wide">ARUCO DICTIONARY<select id="charucoDictionaryName"><option>DICT_4X4_50</option><option>DICT_4X4_100</option><option>DICT_5X5_100</option><option>DICT_6X6_250</option><option>DICT_7X7_50</option><option>DICT_7X7_100</option><option>DICT_7X7_250</option><option>DICT_7X7_1000</option></select></label>
                 <label>INITIAL REFERENCE CAMERA<select id="charucoReferenceCamera"></select></label>
                 <label>POSE COUNT<input id="charucoBatchPoseCount" type="number" min="1" max="300" step="1" value="20"></label>
                 <label>TIME BETWEEN POSES (S)<input id="charucoAutoIntervalSec" type="number" min="0.5" max="60" step="0.5" value="2"></label>
@@ -170,6 +171,33 @@
           </div>
         </div>
 
+        <div class="calibration-panel" data-calibration-panel="poses">
+          <div class="calibration-solve-grid">
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>FIXED INTRINSICS / NEW CAMERA POSES</span><h2>AprilTag capture</h2></div><b id="poseCalibrationState">IDLE</b></div>
+              <p class="calibration-mode-help">Capture one synchronized image per selected camera. Solve camera poses and the tag layout together, using the saved intrinsics.</p>
+              <div class="calibration-form">
+                <label>SAVED INTRINSICS<select id="poseIntrinsicProfile"></select></label>
+                <label>TAG FAMILY<select id="poseTagFamily"><option>36H11</option><option>36H10</option><option>25H9</option><option>16H5</option></select></label>
+                <label>TAG SIDE LENGTH (M)<input id="poseTagSize" type="number" min="0.001" max="10" step="0.001" value="0.160"></label>
+                <label>REFERENCE TAG ID (OPTIONAL)<input id="poseReferenceTag" type="number" min="0" step="1" placeholder="Automatic: most shared tag"></label>
+              </div>
+              <details class="calibration-output-details"><summary>DIFFERENT TAG SIZES</summary><label class="pose-size-overrides">SIZE OVERRIDES (ID:METERS, SEPARATED BY COMMAS)<input id="poseTagSizeOverrides" placeholder="0:0.160, 5:0.100"></label></details>
+              <p class="calibration-mode-help">Measure the outer edge of the black square, excluding the white margin. IDs must be unique. Cameras must share visible tags directly or through other cameras. Use the same lens, zoom, focus and image size as the intrinsic calibration.</p>
+              <p id="poseIntrinsicCoverage" class="calibration-phase"></p>
+              <div class="calibration-run-actions"><button class="primary-action" id="capturePoseCalibrationBtn">CAPTURE + CALIBRATE POSES</button></div>
+              <p class="calibration-phase" id="poseCalibrationPhase" role="status" aria-live="polite">No previous tag map is required.</p>
+            </section>
+            <section class="tool-panel">
+              <div class="panel-heading"><div><span>POSE CALIBRATION RESULTS</span><h2>Camera geometry</h2></div><b id="poseCalibrationQuality">NOT SOLVED</b></div>
+              <div class="calibration-form"><label>SAVED RUN<select id="poseCalibrationSession"></select></label></div>
+              <p class="calibration-mode-help" id="poseCalibrationSummary">Each capture creates a separate profile. Intrinsics are kept unchanged.</p>
+              <div class="calibration-stage-table" id="poseCameraQuality"><p class="empty-state">Capture AprilTags to inspect camera poses.</p></div>
+              <div id="poseCalibrationReport"></div>
+              <div class="pose-preview-grid" id="poseCalibrationPreviews"></div>
+            </section>
+          </div>
+        </div>
       </section>
 
       <section id="synchronization" class="view">
@@ -230,7 +258,7 @@
           <div><span>DESTINATION</span><strong>WORKSTATION</strong></div>
         </div>
         <section class="tool-panel transfer-panel">
-          <div class="panel-heading"><div><span>ADB INGEST QUEUE</span><h2>Transferred capture data</h2></div><b id="transferPercent">0%</b></div>
+          <div class="panel-heading"><div><span id="transferTransportLabel">USB TRANSFER QUEUE</span><h2>Transferred capture data</h2></div><b id="transferPercent">0%</b></div>
           <div class="large-progress"><i id="transferProgress"></i></div>
           <div class="transfer-detail" id="transferDetail"><p class="empty-state">Start Transfer Files after capture to ingest the synchronized frame sequence.</p></div>
         </section>
@@ -266,6 +294,8 @@
           <button data-splat-tab="pseudo4dGen">DA3 PSEUDO-4D</button>
           <button data-splat-tab="da3Review">DA3 REVIEW</button>
           <button data-splat-tab="splatReview">SPLAT REVIEW</button>
+          <button data-splat-tab="atgsGen">AT-GS GENERATE</button>
+          <button data-splat-tab="atgsReview">AT-GS REVIEW</button>
         </nav>
         <div id="splatWorkflowPanels" class="workflow-panel-host"></div>
       </section>
@@ -348,14 +378,24 @@
             <div class="splat-generation-fields">
               <label><span class="field-name">TRAINING</span><select id="splatTrainingModel"><option value="3dgs">OFFICIAL 3DGS / ONE FRAME</option><option value="4dgs">OFFICIAL 4DGS / ALL FRAMES</option></select></label>
               <label id="splatTrainingFrameField"><span class="field-name">FRAME</span><select id="splatTrainingFrame"></select></label>
+              <label><span class="field-name">IMAGE RESOLUTION</span><select id="splatImageDownscale" aria-describedby="splatResolutionHint"><option value="1">ORIGINAL / 100%</option><option value="2">1/2 SIZE / 50%</option><option value="3" selected>1/3 SIZE / 33%</option><option value="4">1/4 SIZE / 25%</option></select></label>
             </div>
             <p id="splatTrainingHint" class="splat-generation-hint">Train one 3D Gaussian splat using the selected cameras in one frame.</p>
+            <p id="splatResolutionHint" class="splat-generation-hint"></p>
           </section>
           <footer class="splat-generation-actions"><div><b id="dynamic4dState" role="status">READY</b><p id="splatGenerationStatus" class="splat-generation-hint"></p><p id="splatOutputHint" class="splat-generation-hint">Each training creates a separate output folder, including repeat runs on the same dataset.</p></div><button id="trainDynamic4d" class="primary-action">TRAIN OFFICIAL 3DGS</button></footer>
         </section>
         <details class="splat-generation-log"><summary>PROCESS LOG</summary><div class="pipeline" id="pipeline"></div><section class="console"><pre id="logs">Ready for splat generation.</pre></section></details>
       </section>
 
+      <section id="atgsGen" class="view">
+        <div class="view-heading"><div><span class="kicker">ADAPTIVE TEMPORAL GAUSSIAN SPLATTING</span><h1>AT-GS generation</h1></div><a class="atgs-popout" href="/atgs-generate.html" target="_blank" rel="noopener">OPEN IN NEW WINDOW ↗</a></div>
+        <iframe id="atgsGenerateFrame" class="atgs-workflow-frame" title="AT-GS generation workspace" data-src="/atgs-generate.html"></iframe>
+      </section>
+      <section id="atgsReview" class="view">
+        <div class="view-heading"><div><span class="kicker">NATIVE SURFACE RENDERER</span><h1>AT-GS review</h1></div><a class="atgs-popout" href="/atgs-review.html" target="_blank" rel="noopener">OPEN IN NEW WINDOW ↗</a></div>
+        <iframe id="atgsReviewFrame" class="atgs-workflow-frame" title="AT-GS review workspace" data-src="/atgs-review.html?embedded=1" allow="fullscreen"></iframe>
+      </section>
       <section id="splatReview" class="view">
         <div class="view-heading">
           <div><span class="kicker">VOLUMETRIC OUTPUT</span><h1>Splat review</h1></div>
@@ -395,8 +435,9 @@
         <div class="rail-heading"><div><span>AUTO-APPLIED ON CAPTURE</span><strong>Capture settings</strong></div><button class="config-button" id="settingsBtn">SYSTEM CONFIG</button></div>
         <div class="field-grid">
           <label class="wide">SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
-          <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" value="90"></label>
+          <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" step="1" value="90" aria-describedby="frameCountHint"></label>
           <label>JPEG QUALITY<input id="jpegQualityInput" type="number" min="1" max="100" value="90"></label>
+          <small class="wide" id="frameCountHint">Approx. 3.0 s at 30 fps. 1–300 frames per phone.</small>
           <label class="wide">PHASE STAGGER PER PHONE (MS)<input id="phaseStaggerMsInput" type="number" min="0" max="1000" step="any" value="0" aria-describedby="phaseStaggerHint"><small id="phaseStaggerHint">0 ms: simultaneous capture.</small></label>
           <label>CAMERA<select id="cameraFacing"><option value="rear">REAR</option><option value="front">FRONT</option></select></label>
           <label>FORMAT<select id="captureKind"><option value="yuv-jpeg">SYNC JPEG</option></select></label>
@@ -484,6 +525,10 @@
       <section class="settings-panel active" data-settings-panel="general">
         <div class="settings-section-head"><div><span>WORKSTATION</span><h3>System paths and networking</h3></div></div>
         <div class="settings-field-grid">
+          <label>PHONE CONNECTION<select id="connectionMode"><option value="usb">USB + Wi-Fi</option><option value="wireless">Wireless (no USB)</option></select></label>
+          <label>WIRELESS TRANSFER PORT<input id="wirelessTransferPort" type="number" min="1024" max="65535" value="8080"></label>
+          <label>WI-FI WAKE / RESTART<select id="wirelessAdbEnabled"><option value="false">Off — open CameraScope manually</option><option value="true">On — requires Wireless debugging + pairing</option></select></label>
+          <p id="connectionHelp" class="connection-help">USB transfers original images. Wi-Fi handles previews and capture timing.</p>
           <label>PC IP ADDRESS<input id="pcIp" placeholder="192.168.50.10"></label>
           <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
           <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
@@ -584,6 +629,8 @@
 
       <section class="settings-panel" data-settings-panel="devices">
         <div class="settings-section-head"><div><span>PHONE INVENTORY</span><h3>Capture array</h3></div></div>
+        <p>Phone IPs update at server startup and when you use Wi-Fi Wake / Restart. Connected USB phones provide their current Wi-Fi addresses. Without USB, authorize Wireless debugging.</p>
+        <p id="phoneIpStatus" role="status">Waiting for automatic IP discovery.</p>
         <div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div>
         <div id="phoneSettings"></div>
       </section>

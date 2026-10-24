@@ -213,10 +213,15 @@ test('DA3 generation selects cameras and supports calibrated or estimated poses'
   assert.match(da3Runner, /--camera-ids/);
 });
 
-test('AprilTag map remains a manual utility outside the dashboard solve', () => {
+test('fixed-map utility stays separate from the new AprilTag camera-and-tag solve', () => {
   assert.doesNotMatch(html, /QUICK RECALIBRATION|VALIDATE CALIBRATION|REBUILD FIXED APRILTAG MAP/);
   assert.doesNotMatch(server, /03_build_tag_map\.py/);
   assert.match(fs.readFileSync(path.join(root, 'scripts', 'calibration', '03_build_tag_map.py'), 'utf8'), /fixed AprilTag map/i);
+  assert.match(html, /data-calibration-tab="poses"/);
+  assert.match(html, /id="poseIntrinsicProfile"/);
+  assert.match(html, /id="capturePoseCalibrationBtn"/);
+  assert.match(server, /new PoseCalibration/);
+  assert.match(app, /api\('\/api\/calibration\/poses'/);
 });
 
 test('splat review renders native Gaussian PLY outputs without converting the dashboard to a module', () => {

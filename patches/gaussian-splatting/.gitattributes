@@ -1,0 +1,2 @@
+# Preserve unified-diff context markers and portable patch line endings.
+*.patch text eol=lf whitespace=-blank-at-eol

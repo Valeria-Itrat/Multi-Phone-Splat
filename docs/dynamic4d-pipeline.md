@@ -1,14 +1,15 @@
 # Official HUST 4DGaussians Pipeline
 
 This workflow trains the synchronized full RGB scene with the official
-`hustvl/4DGaussians` implementation. Camera geometry remains in the permanent
-AprilTag 0 coordinate frame established by CameraScope calibration.
+`hustvl/4DGaussians` implementation. Camera geometry uses the selected
+calibration profile's reference frame
+(`cam-1` or an AprilTag), or the coordinate system estimated by COLMAP.
 
 ## Data Conversion
 
-The exporter does not ask COLMAP to estimate camera poses. It converts each
-calibrated phone into a COLMAP `PINHOLE` camera and writes the known
-world-to-camera transform as a COLMAP quaternion and translation. It produces:
+The exporter consumes camera geometry from calibration or the preceding COLMAP
+estimation step. It converts each phone into a COLMAP `PINHOLE` camera and
+writes its world-to-camera transform as a quaternion and translation. It produces:
 
 ```text
 run/official-4dgs/dataset/
@@ -34,22 +35,20 @@ synchronized groups while consuming the same intrinsic and extrinsic matrices.
 
 ## Dashboard Workflow
 
-1. **Prepare dataset** validates timing, excludes failed cameras, undistorts
-   images, and records every usable synchronized frame group.
-2. **Build COLMAP dataset** exports calibrated cameras, grouped temporal
-   metadata, and resized RGB images. PyCOLMAP extracts and matches features in
-   the selected synchronized timestamp, then triangulates the initial point
-   cloud while the supplied camera poses and intrinsics remain fixed. No DA3
-   geometry is used. By default all cameras train the model; optionally reserve
-   the reference camera to obtain an unbiased viewpoint metric.
-3. **Train official 4DGS** invokes the upstream `train.py` unchanged. The model
-   uses 4D HexPlane features plus the official differentiable Gaussian
-   rasterizer and writes its model, checkpoints, log, and canonical PLY beneath
-   `official-4dgs/training/`.
-4. **Export temporal PLYs** evaluates the learned deformation at every capture
-   timestamp and writes `model/gaussian_pertimestamp/time_XXXXX.ply`. Splat
-   Review presents these files as a timeline while retaining free-view camera
-   control between frames.
+1. Open **Splat Gen**, choose a transferred dataset and at least three cameras,
+   then select a calibration profile or **COLMAP** geometry estimation.
+2. Choose **Official 4DGS**, select image resolution, and press **Train**.
+   The dashboard validates the selected views, undistorts and resizes images,
+   exports grouped temporal metadata, and prepares the initial point cloud.
+   Calibration-profile runs keep the supplied camera geometry fixed; COLMAP
+   runs estimate the stationary rig before export.
+3. Training invokes the upstream `train.py` with 4D HexPlane features and the
+   official CUDA rasterizer. Configuration, logs, checkpoints, and outputs stay
+   in the run's unique directory. Geometry failures stop the workflow first.
+4. Open **Splat review** to inspect the exported temporal Gaussian PLY sequence
+   in the patched SuperSplat editor. Use playback, persistent sequence crop,
+   and sequence export as described in the
+   [SuperSplat guide](../patches/supersplat/README.md).
 
 ## Installation
 
@@ -58,12 +57,12 @@ dedicated virtual environment. Keeping it separate isolates the official
 PyTorch and CUDA-extension versions:
 
 ```powershell
-git clone --recursive https://github.com/hustvl/4DGaussians C:\Users\EXP_Research\repo\4DGaussians
-python -m venv C:\Users\EXP_Research\repo\4DGaussians\.venv
-C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
-C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
-C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install C:\Users\EXP_Research\repo\4DGaussians\submodules\simple-knn
-C:\Users\EXP_Research\repo\4DGaussians\.venv\Scripts\python.exe -m pip install C:\Users\EXP_Research\repo\4DGaussians\submodules\depth-diff-gaussian-rasterization
+git clone --recursive https://github.com/hustvl/4DGaussians C:\splat-dependencies\4DGaussians
+python -m venv C:\splat-dependencies\4DGaussians\.venv
+C:\splat-dependencies\4DGaussians\.venv\Scripts\python.exe -m pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cu128
+C:\splat-dependencies\4DGaussians\.venv\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
+C:\splat-dependencies\4DGaussians\.venv\Scripts\python.exe -m pip install C:\splat-dependencies\4DGaussians\submodules\simple-knn
+C:\splat-dependencies\4DGaussians\.venv\Scripts\python.exe -m pip install C:\splat-dependencies\4DGaussians\submodules\depth-diff-gaussian-rasterization
 .\.venv-calibration\Scripts\python.exe -m pip install -r requirements-dynamic4d.txt
 ```
 
@@ -79,25 +78,15 @@ python scripts/run_dynamic4d.py static --config config/dynamic4d-baseline.json
 python scripts/run_dynamic4d.py dynamic --config config/dynamic4d-baseline.json
 ```
 
-## Official CUDA free-view renderer
+## Native CUDA rendering
 
-Splat Review uses the trained HexPlane checkpoint directly instead of displaying
-the exported PLY timeline. The Node server starts
-`scripts/serve_official_4dgs_renderer.py` on demand with the configured official
-4DGaussians Python environment. The process stays resident, keeps the Gaussian
-model and deformation field in GPU memory, and renders arbitrary camera poses
-through the upstream `depth-diff-gaussian-rasterization` CUDA extension.
+`scripts/serve_official_4dgs_renderer.py` also supports direct rendering of the
+trained HexPlane checkpoint using the upstream CUDA rasterizer. It keeps the
+model and deformation field resident in GPU memory. The dashboard's current
+3DGS/4DGS review interface uses the SuperSplat integration described above;
+AT-GS uses its own native surface renderer.
 
-The first frame can take roughly 30 seconds because it loads the model. Later
-frames reuse the resident process. Drag to orbit, use the wheel to zoom, use the
-timeline to choose time, and use Play/Pause for temporal playback. Playback
-skips temporal samples when rendering is slower than the capture frame rate so
-that displayed time remains synchronized.
-
-The exported temporal PLY files remain available as interoperable artifacts and
-as a fallback, but they are not the primary quality viewer.
-
-Start with 4x downscale and a short training run to verify projection and time
-grouping. Use 2x only after that smoke test succeeds. Synchronization errors,
-rolling shutter, blur, and exposure differences become direct training errors
-because this full-scene mode intentionally does not use masks.
+Start with a short sequence and reduced image resolution to check projection
+and temporal grouping. Synchronization errors, rolling shutter, blur, and
+exposure differences affect reconstruction quality. This full-scene workflow
+uses RGB images without subject masks.

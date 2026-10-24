@@ -22,6 +22,10 @@
   color-scheme: dark;
 }
 
+.atgs-workflow-frame { width: 100%; height: max(650px, calc(100vh - 295px)); border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.atgs-popout { color: var(--rice-light); text-decoration: none; font-size: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 5px; }
+.splat-workflow-tabs { flex-wrap: wrap; }
+
 * { box-sizing: border-box; }
 
 html,
@@ -216,7 +220,13 @@ select:focus-visible {
   background: #191d23;
 }
 
-.splat-workflow-tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.splat-workflow-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+body.atgs-focus .app-shell { grid-template-columns: minmax(0, 1fr); }
+body.atgs-focus .operator-rail { display: none; }
+body.atgs-focus #splat > .view-heading { display: none; }
+body.atgs-focus .splat-workflow-tabs { margin-top: 0; }
+body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); }
+@media(max-width:800px) { .splat-workflow-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .device-workflow-tabs {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 28px;
@@ -371,7 +381,7 @@ select:focus-visible {
 .calibration-tabs {
   height: 42px;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-bottom: 18px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -528,6 +538,15 @@ select:focus-visible {
 .calibration-stage-table th, .calibration-stage-table td { padding: 12px 10px; border-bottom: 1px solid var(--line); text-align: left; min-width: 90px; max-width: 250px; overflow-wrap: anywhere; }
 .calibration-stage-table th { position: sticky; top: 0; background: #222930; color: var(--rice-light); }
 .calibration-stage-table td { color: var(--text); }
+.pose-size-overrides { display: grid; gap: 8px; padding: 0 18px 18px; color: var(--muted); font: 10px/1.5 Consolas, monospace; }
+.pose-size-overrides input { min-width: 0; padding: 10px; background: #171b20; border: 1px solid #4a5663; color: var(--text); }
+#poseCalibrationReport { padding: 0 18px; font: 11px/1.6 Consolas, monospace; }
+#poseCalibrationReport a { color: var(--rice-light); }
+#poseCameraQuality .sync-good { color: var(--good, #89d5ac); }
+#poseCameraQuality .sync-warn { color: var(--warn, #f1c06b); }
+.pose-preview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; padding: 0 18px 18px; }
+.pose-preview-grid a { min-width: 0; color: var(--muted); font: 11px Consolas, monospace; text-decoration: none; }
+.pose-preview-grid img { display: block; width: 100%; margin-bottom: 7px; border-radius: 3px; }
 .calibration-output-details > summary { padding: 14px 18px; color: var(--muted); cursor: pointer; font: 10px Consolas, monospace; }
 .calibration-output-list,
 .calibration-quality-list { min-height: 285px; max-height: 460px; overflow: auto; padding: 10px 18px; }
@@ -679,7 +698,7 @@ select:focus-visible {
 .transfer-row span { color: var(--muted); font: 11px Consolas, "SFMono-Regular", monospace; }
 .transfer-row b { color: var(--green); font: 10px Consolas, "SFMono-Regular", monospace; }
 .review-session-tools { display: flex; align-items: end; gap: 10px; }
-#phaseStaggerHint { color: var(--muted); font: 10px/1.5 Consolas, monospace; text-transform: none; letter-spacing: normal; }
+#phaseStaggerHint, #frameCountHint { color: var(--muted); font: 10px/1.5 Consolas, monospace; text-transform: none; letter-spacing: normal; }
 .review-session-tools label { display: grid; gap: 6px; color: var(--muted); font: 9px Consolas, "SFMono-Regular", monospace; }
 .review-session-tools select { min-width: 420px; min-height: 38px; padding: 0 10px; border: 1px solid #4a5663; border-radius: 3px; background: #171b20; color: var(--text); font: 11px Consolas, "SFMono-Regular", monospace; }
 
@@ -1126,3 +1145,4 @@ select:focus-visible {
 .dynamic4d-holdout-toggle > span:last-child{display:flex;align-items:center;gap:8px;min-height:36px;padding:0 10px;border:1px solid var(--line);background:var(--surface)}
 .dynamic4d-holdout-toggle input{width:16px;height:16px;accent-color:var(--rice-medium)}
 .dynamic4d-holdout-toggle i{font-style:normal;font-size:10px;color:var(--muted)}
+.connection-help { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }

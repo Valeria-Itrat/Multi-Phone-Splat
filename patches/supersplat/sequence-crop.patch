@@ -1,0 +1,1081 @@
+diff --git a/src/data-processor/calc-bound.ts b/src/data-processor/calc-bound.ts
+--- a/src/data-processor/calc-bound.ts
++++ b/src/data-processor/calc-bound.ts
+@@ -120,6 +120,15 @@
+     }
+ 
+     async run(splat: Splat, selectionBound: BoundingBox, localBound: BoundingBox): Promise<void> {
++        // A valid temporal crop can be empty at some timestamps. Keep bounds
++        // finite so navigation and the next frame's scene bounds remain usable.
++        if (splat.instances.count === 0) {
++            selectionBound.center.set(0, 0, 0);
++            selectionBound.halfExtents.set(0, 0, 0);
++            localBound.center.set(0, 0, 0);
++            localBound.halfExtents.set(0, 0, 0);
++            return;
++        }
+         const transformA = splat.resource.getTexture('transformA');
+         // 4 vec4 partials per thread, and the thread count is fixed
+         const byteSize = NUM_THREADS * 4 * 16;
+diff --git a/src/edit-ops.ts b/src/edit-ops.ts
+--- a/src/edit-ops.ts
++++ b/src/edit-ops.ts
+@@ -224,7 +224,7 @@
+     }
+ 
+     async do() {
+-        this.appended = this.splat.instances.appendMissing(this.splat.resource.numRows);
++        this.appended = this.splat.instances.appendMissing(this.splat.resource.numRows, this.splat.resource.cropExcluded);
+         await this.splat.updateState();
+     }
+ 
+diff --git a/src/editor-splat-resource.ts b/src/editor-splat-resource.ts
+--- a/src/editor-splat-resource.ts
++++ b/src/editor-splat-resource.ts
+@@ -52,6 +52,7 @@
+     // the state column as loaded from file. read-only after upload: the live
+     // editor state belongs to the instance list, not to the static resource
+     readonly initialState: Uint8Array;
++    cropExcluded?: Uint8Array;
+     readonly propertyNames: ReadonlySet<string>;
+ 
+     // number of layers (Splats) referencing this static data. Layers can share a
+@@ -118,10 +119,11 @@
+         return this.numSplats;
+     }
+ 
+-    static async create(device: GraphicsDevice, source: ChunkSource) {
++    static async create(device: GraphicsDevice, source: ChunkSource, keepPoint?: (x: number, y: number, z: number) => boolean) {
+         const resource = new EditorSplatResource(device, source);
++        if (keepPoint) resource.cropExcluded = new Uint8Array(source.meta.numGaussians);
+         try {
+-            await resource.upload();
++            await resource.upload(keepPoint);
+             return resource;
+         } catch (err) {
+             await resource.close();
+@@ -246,7 +248,7 @@
+         }
+     }
+ 
+-    private async upload() {
++    private async upload(keepPoint?: (x: number, y: number, z: number) => boolean) {
+         const { source, shBands } = this;
+ 
+         // The loader Morton-permutes lazily-read sources (PermutedChunkSource);
+@@ -313,6 +315,11 @@
+                 }
+                 for (let i = 0; i < count; ++i) {
+                     const o = i * 3;
++                    if (keepPoint && !keepPoint(position[o], position[o + 1], position[o + 2])) {
++                        const row = remap ? remap[base + i] : base + i;
++                        this.initialState[row] |= 4;
++                        this.cropExcluded[row] = 1;
++                    }
+                     min.x = Math.min(min.x, position[o]);
+                     min.y = Math.min(min.y, position[o + 1]);
+                     min.z = Math.min(min.z, position[o + 2]);
+diff --git a/src/file-handler.ts b/src/file-handler.ts
+--- a/src/file-handler.ts
++++ b/src/file-handler.ts
+@@ -690,6 +690,7 @@
+ 
+     events.function('scene.export', async (exportType: ExportType) => {
+         if (exporting) return;
++        events.fire('timeline.setPlaying', false);
+         exporting = true;
+         try {
+             const splats = getSplats();
+@@ -735,6 +736,7 @@
+     });
+ 
+     events.function('scene.write', async (fileType: FileType, options: SceneExportOptions, stream?: FileSystemWritableFileStream) => {
++        let releaseSequence: (() => void) | undefined;
+         // SOG, SPZ and viewer exports have their own progress UI, other formats use spinner
+         const useSpinner = fileType !== 'sog' && fileType !== 'spz' && fileType !== 'htmlViewer' && fileType !== 'packageViewer';
+ 
+@@ -743,6 +745,7 @@
+         }
+ 
+         try {
++            releaseSequence = await events.invoke('sequence.lock');
+             // setTimeout so spinner/progress has a chance to activate
+             await new Promise<void>((resolve) => {
+                 setTimeout(resolve);
+@@ -814,6 +817,7 @@
+             }
+             return false;
+         } finally {
++            releaseSequence?.();
+             if (useSpinner) {
+                 events.fire('stopSpinner');
+             }
+diff --git a/src/gaussian-instances.ts b/src/gaussian-instances.ts
+--- a/src/gaussian-instances.ts
++++ b/src/gaussian-instances.ts
+@@ -309,7 +309,7 @@
+     // return how many were added. The arrays are sized to the row count and
+     // instances reference distinct rows, so this cannot overflow; cloning will
+     // bring a growth policy with it.
+-    appendMissing(numRows: number): number {
++    appendMissing(numRows: number, excluded?: Uint8Array): number {
+         const present = new Uint8Array(numRows);
+         for (let i = 0; i < this.count; ++i) {
+             present[this.sourceRow[i]] = 1;
+@@ -318,7 +318,7 @@
+         const first = this.count;
+         let at = first;
+         for (let row = 0; row < numRows; ++row) {
+-            if (!present[row]) {
++            if (!present[row] && !excluded?.[row]) {
+                 this.sourceRow[at] = row;
+                 this.flags[at] = 0;
+                 this.palette[at] = 0;
+diff --git a/src/main.ts b/src/main.ts
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -16,6 +16,8 @@
+ import { getSceneConfig } from './scene-config';
+ import { registerSelectionEvents } from './selection';
+ import { registerSequenceEvents } from './sequence';
++import { registerSequenceCropUI } from './sequence-crop-ui';
++import { registerSequenceExport } from './sequence-export';
+ import { ShortcutManager } from './shortcut-manager';
+ import { registerTimelineEvents } from './timeline';
+ import { BoxSelection } from './tools/box-selection';
+@@ -270,7 +272,9 @@
+     // register events that need scene or other dependencies
+     registerEditorEvents(events, editHistory, scene);
+     registerSelectionEvents(events, scene);
+-    registerSequenceEvents(events, scene);
++    registerSequenceEvents(events, scene, editHistory);
++    registerSequenceExport(events);
++    registerSequenceCropUI(events, editorUI.canvasContainer.dom);
+     registerDocEvents(scene, events);
+     registerRenderEvents(scene, events);
+     initFileHandler(scene, events, editorUI.appContainer.dom);
+@@ -290,6 +294,7 @@
+         if (!response.ok) throw new Error(`Unable to load sequence manifest: ${response.status}`);
+         const manifest = await response.json();
+         await events.invoke('import', manifest.files);
++        if (manifest.cropUrl) events.fire('sequence.cropEndpoint', manifest.cropUrl);
+     } else {
+         // handle load params
+         const loadList = url.searchParams.getAll('load');
+diff --git a/src/sequence-color.ts b/src/sequence-color.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sequence-color.ts
+@@ -0,0 +1,30 @@
++import { createGradeTerms, type GradeTerms } from './color-grade';
++import type { Splat } from './splat';
++
++// Sequence rows can change between timestamps. Only a whole-layer grade has an
++// unambiguous meaning on another frame; never copy per-row palette indices.
++const uniformSequenceGrade = (splat: Splat): GradeTerms | null => {
++    const { instances, colorPalette } = splat;
++    if (!instances.count) return null;
++    const first = instances.colorIndex(0);
++    const grade = colorPalette.getEntry(first, createGradeTerms());
++    const seen = new Set([first]);
++    for (let i = 1; i < instances.count; i++) {
++        const index = instances.colorIndex(i);
++        if (seen.has(index)) continue;
++        seen.add(index);
++        const other = colorPalette.getEntry(index, createGradeTerms());
++        if (grade.m.some((v, j) => v !== other.m[j]) ||
++            grade.offset.r !== other.offset.r || grade.offset.g !== other.offset.g ||
++            grade.offset.b !== other.offset.b || grade.transparency !== other.transparency) return null;
++    }
++    return grade;
++};
++
++const applySequenceGrade = (splat: Splat, grade: GradeTerms, index: number) => {
++    splat.colorPalette.setEntry(index, grade);
++    for (let i = 0; i < splat.instances.count; i++) splat.instances.setColorIndex(i, index);
++    splat.instances.flush();
++};
++
++export { uniformSequenceGrade, applySequenceGrade };
+diff --git a/src/sequence-crop-ui.ts b/src/sequence-crop-ui.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sequence-crop-ui.ts
+@@ -0,0 +1,223 @@
++import { Mat4 } from 'playcanvas';
++
++import { Events } from './events';
++import { CropBox } from './sequence-crop';
++import { Splat } from './splat';
++
++const registerSequenceCropUI = (events: Events, container: HTMLElement) => {
++    let endpoint: string | null = null;
++    let saved: CropBox | null = null;
++    let busy = false;
++    let locked = false;
++    let generation = 0;
++    const controls: Record<string, HTMLButtonElement> = {};
++    const fps = document.createElement('input');
++
++    const panel = document.createElement('section');
++    panel.id = 'sequence-crop';
++    panel.hidden = true;
++    panel.setAttribute('aria-label', 'Sequence crop');
++    panel.style.cssText = 'position:absolute;top:84px;right:84px;z-index:5;width:300px;max-width:calc(100% - 100px);padding:12px;background:#202126ed;border:1px solid #52555f;border-radius:8px;color:#eee;font:12px/1.5 sans-serif;box-sizing:border-box;';
++    const style = document.createElement('style');
++    style.textContent = '#sequence-crop button:disabled{opacity:.4;cursor:default!important}';
++    panel.appendChild(style);
++    const header = document.createElement('div');
++    header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:12px;';
++    panel.appendChild(header);
++    const title = document.createElement('strong');
++    title.textContent = 'SEQUENCE CROP';
++    header.appendChild(title);
++    const toggle = document.createElement('button');
++    toggle.type = 'button';
++    toggle.style.cssText = 'padding:4px 8px;border:1px solid #666;border-radius:4px;background:#343740;color:inherit;cursor:pointer;';
++    toggle.setAttribute('aria-controls', 'sequence-crop-content');
++    header.appendChild(toggle);
++    const content = document.createElement('div');
++    content.id = 'sequence-crop-content';
++    panel.appendChild(content);
++    const preferenceKey = 'supersplat.sequenceCrop.collapsed';
++    let collapsed = false;
++    try {
++        collapsed = localStorage.getItem(preferenceKey) === 'true';
++    } catch {
++        // The panel still works when browser storage is unavailable.
++    }
++    const setCollapsed = () => {
++        content.hidden = collapsed;
++        title.hidden = collapsed;
++        panel.style.width = collapsed ? 'auto' : '300px';
++        panel.style.padding = collapsed ? '6px' : '12px';
++        toggle.textContent = collapsed ? 'Crop / export' : 'Hide';
++        toggle.setAttribute('aria-expanded', String(!collapsed));
++        toggle.setAttribute('aria-label', collapsed ? 'Show sequence crop and export controls' : 'Hide sequence crop and export controls');
++        toggle.title = collapsed ? 'Show sequence controls' : 'Hide sequence controls';
++    };
++    toggle.addEventListener('click', () => {
++        collapsed = !collapsed;
++        setCollapsed();
++        try {
++            localStorage.setItem(preferenceKey, String(collapsed));
++        } catch {
++            // Keep the current session's preference without persistent storage.
++        }
++    });
++    setCollapsed();
++    const status = document.createElement('div');
++    status.setAttribute('role', 'status');
++    status.style.cssText = 'margin:6px 0;color:#ddd;';
++    content.appendChild(status);
++    const counts = document.createElement('div');
++    counts.style.cssText = 'margin:4px 0;color:#aaa;';
++    content.appendChild(counts);
++    const buttons = document.createElement('div');
++    buttons.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;';
++    content.appendChild(buttons);
++    const hint = document.createElement('div');
++    hint.textContent = 'Export sequence PLY writes all frames with the active crop and whole-layer color. Deselect Gaussians for global color adjustments. File > Export saves one frame.';
++    hint.style.cssText = 'margin-top:8px;color:#aaa;';
++    content.appendChild(hint);
++    for (const name of ['pointerdown', 'pointerup', 'wheel', 'keydown']) {
++        panel.addEventListener(name, e => e.stopPropagation());
++    }
++    container.appendChild(panel);
++
++    const ready = () => Boolean(events.invoke('sequence.splat'));
++    const update = () => {
++        const unavailable = busy || locked || !ready();
++        controls.edit.disabled = unavailable;
++        controls.save.disabled = unavailable || events.invoke('tool.active') !== 'boxSelection';
++        controls.apply.disabled = unavailable || !saved;
++        controls.off.disabled = unavailable || !events.invoke('sequence.crop');
++        controls.export.disabled = unavailable;
++        fps.disabled = unavailable;
++    };
++    const run = async (action: () => void | Promise<void>) => {
++        if (busy || locked) return;
++        busy = true;
++        update();
++        try {
++            await action();
++        } catch (error) {
++            status.textContent = `Sequence error: ${error.message ?? error}`;
++        } finally {
++            busy = false;
++            update();
++        }
++    };
++    const button = (label: string, action: () => void | Promise<void>) => {
++        const result = document.createElement('button');
++        result.type = 'button';
++        result.textContent = label;
++        result.style.cssText = 'padding:5px 9px;border:1px solid #666;border-radius:4px;background:#343740;color:inherit;cursor:pointer;';
++        result.addEventListener('click', () => {
++            run(action);
++        });
++        buttons.appendChild(result);
++        return result;
++    };
++    const request = async (url: string, options?: { method?: string; headers?: Record<string, string>; body?: string }) => {
++        const response = await fetch(url, { cache: 'no-store', ...options });
++        if (!response.ok) {
++            const detail = await response.json().catch(() => ({}));
++            throw new Error(detail.error || `Server returned ${response.status}`);
++        }
++        return await response.json() as { crop: CropBox | null };
++    };
++    const restoreBox = () => {
++        if (!saved) return;
++        const splat = events.invoke('sequence.splat') as Splat;
++        const matrix = new Mat4();
++        matrix.set(saved.boxToModel);
++        matrix.mul2(splat.worldTransform, matrix);
++        events.fire('boxSelection.restore', matrix);
++    };
++
++    controls.edit = button('Edit box', () => {
++        events.fire('timeline.setPlaying', false);
++        if (events.invoke('tool.active') !== 'boxSelection') events.fire('tool.boxSelection');
++        restoreBox();
++        status.textContent = 'Position, rotate or resize the box, then Save & apply. No selection or Delete needed.';
++    });
++    controls.save = button('Save & apply', async () => {
++        const worldBox = events.invoke('boxSelection.transform') as Mat4;
++        const splat = events.invoke('sequence.splat') as Splat;
++        if (!worldBox || !splat || !endpoint) throw new Error('Open Edit box before saving.');
++        events.fire('timeline.setPlaying', false);
++        const boxToModel = splat.worldTransform.clone().invert().mul(worldBox);
++        const value: CropBox = { version: 1, coordinateSpace: 'ply', boxToModel: Array.from(boxToModel.data) };
++        const data = await request(endpoint, {
++            method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value)
++        });
++        saved = data.crop;
++        await events.invoke('sequence.setCrop', saved);
++        status.textContent = 'Box saved. Crop applied to every frame. Original PLY files are unchanged.';
++    });
++    controls.apply = button('Apply saved', async () => {
++        await events.invoke('sequence.setCrop', saved);
++        restoreBox();
++        status.textContent = 'Saved box applied to every frame.';
++    });
++    controls.off = button('Show all', async () => {
++        await events.invoke('sequence.setCrop', null);
++        status.textContent = 'Full sequence shown. The saved box is still available.';
++    });
++
++    const fpsLabel = document.createElement('label');
++    fpsLabel.textContent = 'Export FPS ';
++    fpsLabel.style.cssText = 'display:block;margin-top:8px;';
++    fps.type = 'number';
++    fps.min = '0.01';
++    fps.step = 'any';
++    fps.value = String(events.invoke('timeline.frameRate'));
++    fps.style.cssText = 'width:64px;background:#343740;color:#eee;border:1px solid #666;';
++    fps.addEventListener('change', () => {
++        const value = Number(fps.value);
++        if (!Number.isFinite(value) || value <= 0) fps.value = String(events.invoke('timeline.frameRate'));
++    });
++    fpsLabel.appendChild(fps);
++    content.insertBefore(fpsLabel, hint);
++    controls.export = button('Export sequence PLY', async () => {
++        const value = Number(fps.value);
++        if (!Number.isFinite(value) || value <= 0) throw new Error('Export FPS must be positive.');
++        status.textContent = await events.invoke('sequence.exportPly', value);
++    });
++
++    events.on('tool.activated', update);
++    events.on('timeline.frameRate', (value: number) => {
++        fps.value = String(value);
++    });
++    events.on('sequence.frameReady', (splat: Splat, frame: number) => {
++        counts.textContent = `Frame ${frame + 1}: ${splat.instances.count.toLocaleString()} / ${splat.resource.numRows.toLocaleString()} Gaussians`;
++        update();
++    });
++    events.on('sequence.locked', (value: boolean) => {
++        locked = value;
++        update();
++    });
++    events.on('sequence.error', (message: string) => {
++        status.textContent = `Frame error: ${message}`;
++    });
++    events.on('scene.clear', () => {
++        generation++;
++        endpoint = null;
++        saved = null;
++        panel.hidden = true;
++    });
++    events.on('sequence.cropEndpoint', (url: string) => {
++        const target = new URL(url, window.location.href);
++        if (target.origin !== window.location.origin || target.pathname !== '/api/supersplat/crop') return;
++        const token = ++generation;
++        endpoint = target.href;
++        saved = null;
++        panel.hidden = false;
++        status.textContent = 'Loading saved box…';
++        run(async () => {
++            const data = await request(target.href);
++            if (token !== generation) return;
++            saved = data.crop;
++            status.textContent = saved ? 'A saved box is available. Choose Apply saved or Edit box.' : 'Choose Edit box, place the volume, then Save & apply.';
++        });
++    });
++};
++
++export { registerSequenceCropUI };
+diff --git a/src/sequence-crop.ts b/src/sequence-crop.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sequence-crop.ts
+@@ -0,0 +1,27 @@
++import { Mat4 } from 'playcanvas';
++
++type CropBox = {
++    version: 1;
++    coordinateSpace: 'ply';
++    boxToModel: number[];
++    savedAt?: string;
++};
++
++// Evaluate the volume in original PLY coordinates, independently for each
++// timestamp. Never propagate a list of deleted Gaussian IDs across time.
++const cropPredicate = (crop: CropBox | null) => {
++    if (!crop) return undefined;
++    const matrix = new Mat4();
++    matrix.set(crop.boxToModel);
++    const m = matrix.invert().data;
++    const limit = 0.5 + 1e-6;
++    return (x: number, y: number, z: number) => {
++        const bx = m[0] * x + m[4] * y + m[8] * z + m[12];
++        const by = m[1] * x + m[5] * y + m[9] * z + m[13];
++        const bz = m[2] * x + m[6] * y + m[10] * z + m[14];
++        return Math.abs(bx) <= limit && Math.abs(by) <= limit && Math.abs(bz) <= limit;
++    };
++};
++
++export { cropPredicate };
++export type { CropBox };
+diff --git a/src/sequence-export.ts b/src/sequence-export.ts
+new file mode 100644
+--- /dev/null
++++ b/src/sequence-export.ts
+@@ -0,0 +1,203 @@
++import { composeGrades, createGradeTerms, gradeTerms, type GradeParams } from './color-grade';
++import { Events } from './events';
++import { BrowserFileSystem } from './io/write';
++import type { SequenceSnapshot } from './sequence';
++import { applySequenceGrade } from './sequence-color';
++import { Splat } from './splat';
++import { writeSplatFile } from './splat-serialize';
++
++const writeText = async (directory: FileSystemDirectoryHandle, filename: string, text: string) => {
++    const handle = await directory.getFileHandle(filename, { create: true });
++    const stream = await handle.createWritable();
++    try {
++        await stream.write(text);
++        await stream.close();
++    } catch (error) {
++        await stream.abort().catch(() => {});
++        throw error;
++    }
++};
++
++// Empty frames must retain their timestamp. The static exporter skips empty
++// sources, so write a valid zero-vertex Gaussian PLY explicitly.
++const emptyPly = (bands: number) => {
++    const rest = [0, 9, 24, 45][bands];
++    const properties = ['x', 'y', 'z', 'nx', 'ny', 'nz', 'f_dc_0', 'f_dc_1', 'f_dc_2',
++        ...Array.from({ length: rest }, (_, i) => `f_rest_${i}`),
++        'opacity', 'scale_0', 'scale_1', 'scale_2', 'rot_0', 'rot_1', 'rot_2', 'rot_3'];
++    return ['ply', 'format binary_little_endian 1.0', 'element vertex 0',
++        ...properties.map(p => `property float ${p}`), 'end_header', ''].join('\n');
++};
++
++const sequenceReadme = `Gaussian PLY sequence
++
++sequence.json lists the frame order, frameRate and timeSeconds for each frame.
++Use this playback rate (chosen in Export FPS), not an assumed capture rate.
++The crop, whole-layer color/opacity grade and model transform are already baked.
++Do not apply them again. The crop matrix is recorded in ORIGINAL PLY coordinates;
++modelToPly maps those coordinates to the exported coordinates. Units are unchanged.
++Available spherical-harmonic coefficients, rotations and scales are preserved.
++Camera, background and display post-processing are not baked into the Gaussians.
++Manual per-Gaussian deletions, transforms and local color edits are frame-local;
++this sequence export uses the original frames with the volume and global grade.
++
++Unity / Meta Quest:
++Import as Gaussian Splats with a compatible renderer, not as ordinary PLY meshes.
++Use a sequence player to swap frames at frameRate, preferably with preloading.
++This manifest is app-specific; it is not a Unity asset or a standardized 4D format.
++An empty frame has numGaussians = 0: clear the displayed splats for that timestamp.
++Counts and row order can vary between frames: do not interpolate rows by index.
++Test memory, bandwidth and stereo rendering on the target headset. The files are
++uncompressed interchange data, not an optimized Quest playback package.
++No Unity player or headset performance guarantee is included in this export.
++`;
++
++const writeSequence = async (
++    snapshot: SequenceSnapshot,
++    frameRate: number,
++    directory: FileSystemDirectoryHandle,
++    progress: (done: number, total: number) => void,
++    cancelled: () => boolean
++) => {
++    if (!Number.isFinite(frameRate) || frameRate <= 0) throw new Error('Set a positive timeline frame rate.');
++    const manifest = {
++        version: 1,
++        format: 'gaussian-ply-sequence',
++        frameRate,
++        frameCount: snapshot.frameCount,
++        durationSeconds: snapshot.frameCount / frameRate,
++        coordinateSpace: 'ply',
++        crop: snapshot.crop,
++        colorGrade: snapshot.grade,
++        modelToPly: snapshot.modelToPly,
++        baked: { crop: !!snapshot.crop, color: true, modelTransform: true },
++        frames: [] as { index: number; file: string; timeSeconds: number; numGaussians: number; shBands: number }[]
++    };
++    const check = () => {
++        if (cancelled()) throw new DOMException('Sequence export cancelled.', 'AbortError');
++        if (!snapshot.valid()) throw new Error('The source sequence changed. Export stopped.');
++    };
++    await writeText(directory, 'INCOMPLETE.txt', 'Export in progress. Only a folder with sequence.json and no INCOMPLETE.txt is complete.\n');
++    try {
++        for (let index = 0; index < snapshot.frameCount; index++) {
++            check();
++            progress(index, snapshot.frameCount);
++            const { asset, rotation } = await snapshot.getFrame(index);
++            let frame: Splat | undefined;
++            const filename = `frame_${String(index).padStart(6, '0')}.ply`;
++            try {
++                check();
++                frame = new Splat(asset, rotation);
++                frame.entity.setLocalPosition(snapshot.position);
++                frame.entity.setLocalRotation(snapshot.rotation);
++                frame.entity.setLocalScale(snapshot.scale);
++                applySequenceGrade(frame, snapshot.grade, frame.colorPalette.alloc());
++                const count = frame.instances.count;
++                const bands = frame.resource.shBands;
++                if (!count) {
++                    await writeText(directory, filename, emptyPly(bands));
++                } else {
++                    const handle = await directory.getFileHandle(filename, { create: true });
++                    const stream = await handle.createWritable();
++                    try {
++                        await writeSplatFile([frame], { maxSHBands: 3 }, 'ply', filename, {}, new BrowserFileSystem(filename, stream));
++                    } catch (error) {
++                        await stream.abort().catch(() => {});
++                        await directory.removeEntry(filename).catch(() => {});
++                        throw error;
++                    }
++                }
++                manifest.frames.push({ index, file: filename, timeSeconds: index / frameRate, numGaussians: count, shBands: bands });
++            } finally {
++                if (frame) frame.destroy();
++                else {
++                    asset.registry?.remove(asset);
++                    asset.unload();
++                }
++            }
++            progress(index + 1, snapshot.frameCount);
++        }
++        check();
++        await writeText(directory, 'README.txt', sequenceReadme);
++        await writeText(directory, 'sequence.json', `${JSON.stringify(manifest, null, 2)}\n`);
++        await directory.removeEntry('INCOMPLETE.txt');
++    } catch (error) {
++        await directory.removeEntry('sequence.json').catch(() => {});
++        await writeText(directory, 'INCOMPLETE.txt', `Export incomplete: ${error.message ?? error}\n${manifest.frames.length} / ${snapshot.frameCount} frames written.\n`).catch(() => {});
++        throw error;
++    }
++    return manifest;
++};
++
++const registerSequenceExport = (events: Events) => {
++    let exporting = false;
++    events.function('sequence.exportPly', async (requestedFrameRate?: number) => {
++        if (exporting) return;
++        if (!window.showDirectoryPicker) throw new Error('Export sequence needs folder access. Open the dashboard in Chrome or Edge.');
++        exporting = true;
++        let release: (() => void) | undefined;
++        let dialog: HTMLDialogElement | undefined;
++        let outputName = '';
++        try {
++            // Pick before any awaits to retain the click's user activation.
++            const parent = await window.showDirectoryPicker({ id: 'SuperSplatSequence', mode: 'readwrite' });
++            release = await events.invoke('sequence.lock');
++            // Flush any Apply/Undo queued immediately before Export.
++            await events.invoke('queue', () => {});
++            const snapshot = events.invoke('sequence.exportSnapshot') as SequenceSnapshot;
++            const pending = events.invoke('selection') === snapshot.splat ? events.invoke('colorPanel.pending') as GradeParams | null : null;
++            if (pending) {
++                const { instances } = snapshot.splat;
++                if (instances.numLocked || (instances.numSelected && instances.numSelected !== instances.count)) {
++                    throw new Error('Deselect all Gaussians before exporting a sequence with a color preview. Color must apply to the whole layer.');
++                }
++                snapshot.grade = composeGrades(snapshot.grade, gradeTerms(pending, createGradeTerms()), createGradeTerms());
++            }
++            if (![...snapshot.grade.m, ...Object.values(snapshot.grade.offset), snapshot.grade.transparency].every(Number.isFinite)) {
++                throw new Error('Color settings are invalid. Separate the black and white points before exporting.');
++            }
++            const frameRate = requestedFrameRate ?? events.invoke('timeline.frameRate') as number;
++            outputName = `splat-sequence-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomUUID().slice(0, 8)}`;
++            const directory = await parent.getDirectoryHandle(outputName, { create: true });
++            let cancelled = false;
++            dialog = document.createElement('dialog');
++            dialog.setAttribute('aria-label', 'Export PLY sequence');
++            dialog.style.cssText = 'background:#25272e;color:#eee;border:1px solid #666;border-radius:8px;padding:24px;font:14px/1.5 sans-serif;max-width:420px;';
++            const status = document.createElement('div');
++            status.setAttribute('role', 'status');
++            const bar = document.createElement('progress');
++            bar.style.cssText = 'display:block;width:100%;margin:12px 0;';
++            const cancel = document.createElement('button');
++            cancel.textContent = 'Cancel export';
++            const stop = () => {
++                cancelled = true;
++                cancel.disabled = true;
++                status.textContent = 'Stopping after the current file…';
++            };
++            cancel.addEventListener('click', stop);
++            dialog.addEventListener('cancel', (e) => {
++                e.preventDefault();
++                stop();
++            });
++            dialog.append(status, bar, cancel);
++            document.body.appendChild(dialog);
++            dialog.showModal();
++            const result = await writeSequence(snapshot, frameRate, directory, (done, total) => {
++                if (!cancelled) status.textContent = `Exporting PLY sequence: ${done} / ${total} frames (${frameRate} fps)`;
++                bar.max = total;
++                bar.value = done;
++            }, () => cancelled);
++            return `Exported ${result.frameCount} PLY frames at ${frameRate} fps to ${outputName}.`;
++        } catch (error) {
++            if (error.name === 'AbortError') return outputName ? `Export cancelled. Partial files are marked INCOMPLETE in ${outputName}.` : 'Export cancelled.';
++            if (outputName) throw new Error(`${error.message ?? error} Partial output: ${outputName}.`);
++            throw error;
++        } finally {
++            dialog?.remove();
++            release?.();
++            exporting = false;
++        }
++    });
++};
++
++export { registerSequenceExport, writeSequence };
+diff --git a/src/sequence.ts b/src/sequence.ts
+--- a/src/sequence.ts
++++ b/src/sequence.ts
+@@ -1,9 +1,13 @@
+-import { Asset, Quat } from 'playcanvas';
+-
++import { Asset, Mat4, Quat, Vec3 } from 'playcanvas';
++
++import { createGradeTerms, type GradeTerms } from './color-grade';
++import { EditHistory } from './edit-history';
+ import { EditorSplatResource } from './editor-splat-resource';
+ import { Events } from './events';
+ import { loadSplatSource, MappedReadFileSystem } from './io';
+ import { Scene } from './scene';
++import { applySequenceGrade, uniformSequenceGrade } from './sequence-color';
++import { CropBox, cropPredicate } from './sequence-crop';
+ import { Splat } from './splat';
+ 
+ type FrameData = {
+@@ -11,11 +15,24 @@
+     rotation: Quat;
+ };
+ 
++type SequenceSnapshot = {
++    frameCount: number;
++    crop: CropBox | null;
++    grade: GradeTerms;
++    splat: Splat;
++    position: Vec3;
++    rotation: Quat;
++    scale: Vec3;
++    modelToPly: number[];
++    getFrame: (frame: number) => Promise<FrameData>;
++    valid: () => boolean;
++};
++
+ // A source of animation frames. getFrame produces a ready gsplat Asset (plus the
+ // orientation to apply when the persistent splat is first created) for a frame.
+ interface FrameSource {
+     readonly frameCount: number;
+-    getFrame(index: number): Promise<FrameData>;
++    getFrame(index: number, crop?: CropBox): Promise<FrameData>;
+     destroy(): void;
+ }
+ 
+@@ -31,7 +48,7 @@
+ 
+         // eslint-disable-next-line regexp/no-super-linear-backtracking
+         const regex = /(.*?)(\d+)(?:\.compressed)?\.ply$/;
+-        const name = (f: PlyFrame) => f instanceof File ? f.name : f.filename;
++        const name = (f: PlyFrame) => (f instanceof File ? f.name : f.filename);
+         const key = (f: PlyFrame) => name(f)?.toLowerCase().match(regex)?.[2];
+         this.files = files.slice().sort((a, b) => {
+             const av = key(a);
+@@ -44,18 +61,23 @@
+         return this.files.length;
+     }
+ 
+-    async getFrame(index: number): Promise<FrameData> {
++    async getFrame(index: number, crop?: CropBox): Promise<FrameData> {
+         const frame = this.files[index];
+         const filename = frame instanceof File ? frame.name : frame.filename;
+-        const file = frame instanceof File ? frame : new File([
+-            await (await fetch(frame.url)).blob()
+-        ], filename);
++        let file: File;
++        if (frame instanceof File) {
++            file = frame;
++        } else {
++            const response = await fetch(frame.url);
++            if (!response.ok) throw new Error(`Unable to load frame: ${response.status}`);
++            file = new File([await response.blob()], filename);
++        }
+         const fileSystem = new MappedReadFileSystem();
+         fileSystem.addFile(filename, file);
+ 
+         // skipReorder: animation frames prioritise load speed over morton ordering
+         const { source, transform } = await loadSplatSource(filename, fileSystem, true);
+-        const resource = await EditorSplatResource.create(this.scene.graphicsDevice, source);
++        const resource = await EditorSplatResource.create(this.scene.graphicsDevice, source, cropPredicate(crop));
+         const asset = this.scene.assetLoader.createGSplatAsset(resource, filename);
+         return { asset, rotation: transform.rotation };
+     }
+@@ -71,153 +93,175 @@
+  * whole-model transform and visual properties across frames and avoids the full
+  * element teardown/recreate (and scene-reset prompt) of the previous approach.
+  */
+-const registerSequenceEvents = (events: Events, scene: Scene) => {
++const registerSequenceEvents = (events: Events, scene: Scene, editHistory: EditHistory) => {
+     let source: FrameSource | null = null;
+     let splat: Splat | null = null;
+     let currentFrame = -1;
+-    let loading = false;
+-    let nextFrame = -1;
++    let requestedFrame = -1;
++    let revision = 0;
+     let loadingPromise: Promise<void> | null = null;
+-
+-    // apply a frame's data to the persistent splat, creating it on the first frame
+-    const applyFrame = async (data: FrameData) => {
+-        if (!splat) {
+-            splat = new Splat(data.asset, data.rotation);
+-            await scene.add(splat);
+-        } else {
+-            // in-place swap: preserves entity transform, visual props and selection
+-            await splat.replaceData(data.asset);
+-        }
+-    };
+-
+-    // release an asset whose load was abandoned (source switched mid-load)
++    let crop: CropBox | null = null;
++    let locks = 0;
++    let grade = createGradeTerms();
++    let gradeIndex = 0;
++
+     const discardAsset = (asset: Asset) => {
+         asset.registry?.remove(asset);
+         asset.unload();
+     };
+ 
+-    const setSource = (newSource: FrameSource) => {
++    const applyFrame = async (data: FrameData, loadSource: FrameSource, loadRevision: number, frame: number) => {
++        if (source !== loadSource || revision !== loadRevision) {
++            discardAsset(data.asset);
++            return;
++        }
++        if (!splat) {
++            splat = new Splat(data.asset, data.rotation);
++            gradeIndex = splat.colorPalette.alloc();
++            await scene.add(splat);
++        } else {
++            grade = uniformSequenceGrade(splat) ?? grade;
++            await splat.replaceData(data.asset);
++            applySequenceGrade(splat, grade, gradeIndex);
++            splat.updateColors();
++        }
++        currentFrame = frame;
++        events.fire('sequence.frameReady', splat, frame);
++    };
++
++    // All playback, scrubbing, crop reloads and video exports share one loader.
++    // A crop change invalidates an in-flight uncropped frame before it is shown.
++    const drain = (): Promise<void> => {
++        if (loadingPromise) return loadingPromise;
++        if (locks || !source || requestedFrame < 0) return Promise.resolve();
++        loadingPromise = (async () => {
++            while (requestedFrame >= 0) {
++                if (!source || locks) break;
++                const frame = requestedFrame;
++                requestedFrame = -1;
++                if (frame === currentFrame) continue;
++                const loadSource = source;
++                const loadRevision = revision;
++                const data = await loadSource.getFrame(frame, crop);
++                if (source !== loadSource || revision !== loadRevision) {
++                    discardAsset(data.asset);
++                    continue;
++                }
++                // Frame-local undo records address rows that no longer exist.
++                if (splat) await editHistory.removeForSplat(splat);
++                await scene.commandQueue.enqueue(() => applyFrame(data, loadSource, loadRevision, frame));
++            }
++        })().finally(() => {
++            loadingPromise = null;
++        });
++        return loadingPromise;
++    };
++
++    const setFrame = (frame: number): Promise<void> => {
++        if (!source || frame < 0 || frame >= source.frameCount) return Promise.resolve();
++        requestedFrame = frame;
++        return drain();
++    };
++
++    const showError = (error: Error) => {
++        console.error(error);
++        events.fire('sequence.error', error.message);
++    };
++
++    events.function('sequence.splat', () => splat);
++    events.function('sequence.crop', () => crop);
++    events.function('sequence.exportSnapshot', (): SequenceSnapshot => {
++        if (!source || !splat) throw new Error('No sequence loaded.');
++        const uniform = uniformSequenceGrade(splat);
++        if (splat.instances.count && !uniform) {
++            throw new Error('Sequence export needs one color adjustment for the whole layer. Reset local color edits, deselect all Gaussians, then adjust color.');
++        }
++        const snapshotSource = source;
++        const snapshotRevision = revision;
++        const snapshotCrop = crop ? structuredClone(crop) : null;
++        const modelToPly = new Mat4().setFromEulerAngles(0, 0, -180).mul(splat.worldTransform);
++        return {
++            frameCount: source.frameCount,
++            crop: snapshotCrop,
++            grade: uniform ?? structuredClone(grade),
++            splat,
++            position: splat.entity.getLocalPosition().clone(),
++            rotation: splat.entity.getLocalRotation().clone(),
++            scale: splat.entity.getLocalScale().clone(),
++            modelToPly: Array.from(modelToPly.data),
++            getFrame: (frame: number) => snapshotSource.getFrame(frame, snapshotCrop),
++            valid: () => source === snapshotSource && revision === snapshotRevision
++        };
++    });
++    events.function('sequence.setCrop', async (value: CropBox | null) => {
++        if (locks) throw new Error('Wait for the export to finish before changing the crop.');
++        if (!source) throw new Error('No sequence loaded.');
++        events.fire('timeline.setPlaying', false);
++        crop = value;
++        revision++;
++        currentFrame = -1;
++        await setFrame(events.invoke('timeline.frame'));
++    });
++
++    // Freeze the frame's resource for file serialization, including while a
++    // streaming writer awaits chunks. A scrub during export is deferred.
++    events.function('sequence.lock', async () => {
++        if (!source) return () => {};
++        events.fire('timeline.setPlaying', false);
++        // Finish a requested crop reload before freezing, so Export cannot
++        // accidentally serialize the old, uncropped resource.
++        await drain();
++        locks++;
++        events.fire('sequence.locked', true);
++        let released = false;
++        const release = () => {
++            if (released) return;
++            released = true;
++            locks--;
++            events.fire('sequence.locked', locks > 0);
++            if (!locks) drain().catch(showError);
++        };
++        return release;
++    });
++
++    events.on('sequence.setPlyFrames', (files: PlyFrame[]) => {
+         source?.destroy();
+-        source = newSource;
++        source = new PlyFrameSource(files, scene);
++        revision++;
+         currentFrame = -1;
+-        nextFrame = -1;
+-
+-        // tear down the previous sequence's splat so the new source's first frame
+-        // is bound as an initial load (applying its rotation/name) rather than
+-        // swapped onto the old element
++        requestedFrame = -1;
++        crop = null;
++        grade = createGradeTerms();
+         if (splat) {
+             splat.destroy();
+             splat = null;
+         }
+-
+         events.fire('timeline.setFrames', source.frameCount);
+-    };
+-
+-    const setFrame = async (frame: number) => {
+-        if (!source || frame < 0 || frame >= source.frameCount) {
+-            return;
+-        }
+-
+-        // coalesce while a frame is in flight (rapid scrubbing)
+-        if (loading) {
+-            nextFrame = frame;
+-            return;
+-        }
+-
+-        if (frame === currentFrame) {
+-            return;
+-        }
+-
+-        loading = true;
+-        const loadSource = source;
+-        try {
+-            const data = await source.getFrame(frame);
+-            if (source !== loadSource) {
+-                // source was switched (or the scene cleared) while loading — discard
+-                // this frame's asset rather than applying a stale one
+-                discardAsset(data.asset);
+-            } else {
+-                // applyFrame swaps data in place; replaceData keeps the previous frame
+-                // on screen until the new one has rendered, so no extra wait is needed
+-                await applyFrame(data);
+-                currentFrame = frame;
+-            }
+-        } catch (error) {
+-            console.error(error);
+-        } finally {
+-            loading = false;
+-        }
+-
+-        // process the most recent frame requested while we were loading
+-        if (nextFrame !== -1) {
+-            const frameToLoad = nextFrame;
+-            nextFrame = -1;
+-            setFrame(frameToLoad);
+-        }
+-    };
+-
+-    events.on('sequence.setPlyFrames', (files: PlyFrame[]) => {
+-        setSource(new PlyFrameSource(files, scene));
+-        // Loading a new sequence must populate the persistent splat even when
+-        // the global timeline was already positioned at frame zero.
+-        void setFrame(0);
+-    });
+-
+-    events.on('timeline.frame', async (frame: number) => {
+-        await setFrame(frame);
+-    });
+-
+-    // drop references when the scene is cleared (scene.clear destroys the splat)
++        setFrame(0).catch(showError);
++    });
++
++    events.on('timeline.frame', (frame: number) => {
++        setFrame(frame).catch(showError);
++    });
++
+     events.on('scene.clear', () => {
+         source?.destroy();
+         source = null;
+         splat = null;
+         currentFrame = -1;
+-        nextFrame = -1;
+-    });
+-
+-    // Async per-frame advance for the video renderer (render.ts). Awaits the frame
+-    // swap so the splat is ready to sort, then returns the (persistent) splat when
+-    // the frame actually changed, or null when it didn't. Name kept for render.ts.
++        requestedFrame = -1;
++        crop = null;
++        grade = createGradeTerms();
++        revision++;
++    });
++
+     events.function('plysequence.setFrameAsync', async (frame: number): Promise<Splat | null> => {
+-        if (!source || frame < 0 || frame >= source.frameCount) {
+-            return null;
+-        }
+-
+-        if (currentFrame === frame && !loading) {
+-            return null;
+-        }
+-
+-        // if a load is already in flight, wait for it before deciding
+-        if (loading && loadingPromise) {
+-            await loadingPromise;
+-        }
+-
+-        if (currentFrame === frame) {
+-            return null;
+-        }
+-
+-        loadingPromise = (async () => {
+-            loading = true;
+-            const loadSource = source;
+-            try {
+-                const data = await source.getFrame(frame);
+-                if (source !== loadSource) {
+-                    // source switched / scene cleared mid-load — discard the asset
+-                    discardAsset(data.asset);
+-                } else {
+-                    await applyFrame(data);
+-                    currentFrame = frame;
+-                }
+-            } finally {
+-                loading = false;
+-                loadingPromise = null;
+-            }
+-        })();
+-
+-        await loadingPromise;
+-        return splat;
++        if (!source || frame < 0 || frame >= source.frameCount) return null;
++        const before = currentFrame;
++        await setFrame(frame);
++        return before === currentFrame ? null : splat;
+     });
+ };
+ 
+ export { registerSequenceEvents };
++export type { SequenceSnapshot };
+diff --git a/src/tools/box-selection.ts b/src/tools/box-selection.ts
+--- a/src/tools/box-selection.ts
++++ b/src/tools/box-selection.ts
+@@ -1,5 +1,5 @@
+ import { Button, Container, Element, Label, VectorInput } from '@playcanvas/pcui';
+-import { Vec3 } from 'playcanvas';
++import { Mat4, Quat, Vec3 } from 'playcanvas';
+ 
+ import { ShapeGizmoMode, ShapeTransformGizmo } from './shape-transform-gizmo';
+ import { BoxShape } from '../box-shape';
+@@ -327,6 +327,20 @@
+             // tool is hidden
+             events.fire('edit.removeForShape', box);
+         };
++
++        // The host's sequence crop uses the same visible volume as this tool.
++        events.function('boxSelection.transform', () => (this.active ? box.pivot.getWorldTransform().clone() : null));
++        events.on('boxSelection.restore', (transform: Mat4) => {
++            box.pivot.setPosition(transform.getTranslation());
++            box.pivot.setRotation(new Quat().setFromMat4(transform));
++            const scale = transform.getScale();
++            box.lenX = scale.x;
++            box.lenY = scale.y;
++            box.lenZ = scale.z;
++            box.moved();
++            if (this.active) gizmo.attach(box.pivot);
++            updateUI();
++        });
+     }
+ }
+ 

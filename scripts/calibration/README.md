@@ -1,6 +1,8 @@
 # Calibration pipeline
 
-The application uses a single ChArUco calibration path. The resulting rig coordinate system is fixed to `cam-1`; no validation or recalibration stage modifies camera poses.
+ChArUco calibration estimates intrinsics and rig geometry in the `cam-1`
+coordinate frame. The separate **Calibrate Poses** workflow reuses those
+intrinsics after the cameras move and saves a new AprilTag-referenced profile.
 
 The **Solve Calibration** action in the web interface delegates to
 `lib/calibration-pipeline.js`, which owns the parameters, stage order, Python
@@ -47,4 +49,44 @@ The extrinsic matrices use the `cameraFromReferenceCamera` convention and the su
   --output-dir "$Analysis\tag-map"
 ```
 
-Validation and quick/selective/full-array recalibration scripts and API/UI flows were removed. If cameras move, capture a new ChArUco session and solve a new complete profile.
+## AprilTag pose calibration
+
+After moving cameras, open **Devices > Calibration > Calibrate Poses**, select
+the saved intrinsic profile, and enter the tag family and measured black-square
+side length in meters. **Capture + Calibrate Poses** captures the selected array
+and runs `04_calibrate_tag_poses.py` to jointly estimate camera poses and the
+unknown tag layout. Per-ID sizes support mixed prints.
+
+Every selected camera must belong to one connected camera/tag visibility graph.
+A reference tag fixes the origin and orientation; known tag sizes set metric
+scale. The new session stores `extrinsics.json` (`cameraFromReferenceTag`),
+`apriltag-map.json` (`referenceTagFromTag`), detections, overlays, and a calibration
+summary under `analysis/apriltag-poses/`. The original intrinsic profile remains
+unchanged. Ready profiles with at least three cameras can be used for splats.
+
+Repeat ChArUco calibration if the lens, zoom, or image crop changes.
+
+## Separate K1+K2 recalculation
+
+For an independent recalculation that estimates both radial coefficients, run:
+
+```powershell
+& .\.venv-calibration\Scripts\python.exe -u .\scripts\calibration\run_radial_calibration.py `
+  --session "C:\path\to\session.json" `
+  --model pinhole_k1_k2 `
+  --output-dir "C:\path\to\analysis\calibration-k1-k2-filtered-new-run"
+```
+
+The output directory must not already exist. The runner executes all six stages
+with the pipeline's filtering thresholds and seeds, estimates `fx`, `fy`, `cx`,
+`cy`, `k1`, and `k2`, and fixes `p1`, `p2`, and `k3` to zero. The geometry audit
+also uses this model. Review observations remain excluded from the final
+intrinsics and extrinsics, matching the existing selection policy.
+
+Corners are detected from the original session images once and reused identically
+across stages. The new directory contains the detected observations, all stage
+reports and logs, a source snapshot, runtime versions, and input/output
+provenance. SHA-256 checks verify that the session, manifests, and prior JSON
+results remain unchanged. Extrinsics keep the `camera:cam-1` reference frame.
+This command does not register the alternative as the web interface's active
+K1 profile.

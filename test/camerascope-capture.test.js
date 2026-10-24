@@ -187,6 +187,71 @@ test('preflight retries a transient CameraScope state timeout', async () => {
   assert.ok(logs.some(message => message.includes('retrying preflight')));
 });
 
+test('capture uses the color transport with USB fallback and reports recovered phones', async () => {
+  const logs = [];
+  const service = new CameraScopeCaptureService({ root: process.cwd(), getConfig: () => ({}),
+    log: message => logs.push(message), update() {}, stage() {},
+    applyColorCommands: async (targets, color) => {
+      assert.equal(targets[0].id, 'cam-1');
+      assert.equal(color.awbMode, 'OFF');
+      return [{ id: targets[0].id, ok: true, transport: 'usb' }];
+    }
+  });
+  await service.applyColorSettings({}, [phones[0]], 'Color applied');
+  assert.ok(logs.some(message => message.includes('recovered through USB: cam-1')));
+});
+
+for (const failureStage of ['prepare', 'sync']) {
+  test(`capture restores previews when ${failureStage} fails before exposure`, async () => {
+    const lifecycle = [];
+    const service = new CameraScopeCaptureService({ root: process.cwd(), getConfig: () => ({ phones }),
+      log() {}, update() {}, stage() {} });
+    service.preflight = async () => {};
+    service.prepareCapturePipeline = async () => {
+      lifecycle.push('prepare');
+      if (failureStage === 'prepare') throw new Error('color timeout');
+    };
+    service.sync = async () => { lifecycle.push('sync'); throw new Error('sync timeout'); };
+    service.captureSequence = async () => assert.fail('Capture must not start');
+    service.restorePreviewPipeline = async () => lifecycle.push('restore');
+    await assert.rejects(service.run('capture-transfer'), /timeout/);
+    assert.equal(lifecycle.at(-1), 'restore');
+    assert.equal(service.running, false);
+  });
+}
+
+test('capture reuses the prepared camera session instead of preparing it a second time in the CLI', async () => {
+  const service = new CameraScopeCaptureService({ root: process.cwd(), getConfig: () => ({ phones }),
+    log() {}, update() {}, stage() {} });
+  service.preflight = async () => {};
+  service.prepareCapturePipeline = async () => {};
+  service.sync = async () => ({});
+  service.restorePreviewPipeline = async () => {};
+  service.captureSequence = async config => {
+    assert.equal(config.skipCapturePreparation, true);
+    assert.ok(buildCaptureSequenceArgs('cli.py', phones, config).includes('--skip-prepare'));
+    return {};
+  };
+  await service.run('capture');
+});
+
+test('preparation waits for every phone before failing and stops before changing outputs', async () => {
+  const calls = [];
+  const service = new CameraScopeCaptureService({ root: process.cwd(), getConfig: () => ({}),
+    log() {}, update() {}, stage() {} });
+  service.runCommand = async (_program, args) => {
+    const host = args[args.indexOf('--host') + 1];
+    const command = args.includes('stop') ? 'stop' : 'set';
+    calls.push(`${host}:${command}`);
+    if (host === phones[0].ip) throw new Error('first phone unavailable');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    if (command === 'set') calls.push('second phone settled');
+  };
+  await assert.rejects(service.prepareCapturePipeline({ cameraScopeRoot: '.' }, phones.slice(0, 2)), /unavailable/);
+  assert.equal(calls.at(-1), 'second phone settled');
+  assert.ok(calls.indexOf(`${phones[1].ip}:stop`) < calls.indexOf(`${phones[1].ip}:set`));
+});
+
 test('each calibration pose reuses the armed pipeline and only aligns and captures', async () => {
   const lifecycle = [];
   const service = new CameraScopeCaptureService({

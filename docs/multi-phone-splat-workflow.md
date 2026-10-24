@@ -1,60 +1,51 @@
-# Multi-Phone Splat Workflow
+# Multi-Phone Splat workflow
 
-This workspace integrates CameraScope's tested synchronized capture CLI with Depth-Anything-3. CameraScope remains responsible for UDP clock synchronization, sensor phase alignment, shared leader timestamps, sequence scheduling, and timing reports.
+The dashboard connects CameraScope capture to calibration, reconstruction, and
+result review. CameraScope owns UDP clock synchronization, sensor phase alignment,
+sequence scheduling, and timing reports. See [setup and usage](setup-and-usage.md)
+for installation and connection settings.
 
-## Dashboard Acquisition Workspace
+## Dashboard acquisition workspace
 
-**Devices** keeps the live previews fixed above three workflow tabs:
-**Calibration**, **Synchronization**, and **Capture and Transfer**. Calibration
-contains ChArUco Capture, Solve Calibration, and Quick Recalibration. The shared
-operator rail is ordered as prepare array, acquire data, and reconstruct.
-Capture configuration is applied automatically at the start of every capture;
-there is no separate Apply Config command.
+**Devices** keeps live previews above **Calibration**, **Synchronization**, and
+**Capture and Transfer**. Capture configuration and saved color settings are
+applied when acquisition starts. **Frame Review** loads any transferred
+volumetric session; calibration sessions have their own review workflow.
 
-**Frame Review** can load any transferred volumetric session from its session
-selector. Calibration sessions are excluded from that list.
+## Geometric calibration
 
-## ChArUco Calibration Capture
+1. Capture multiple ChArUco board poses in **ChArUco Capture**. The board profile
+   in `config/charuco-board.json` uses 8 by 11 squares, 0.067 m squares, 0.050 m
+   markers, and `DICT_4X4_50`. Confirm these dimensions against the printed board.
+2. Finish and transfer the session. **Continue Selected Session** adds poses to
+   an existing session without replacing its images; solve again afterward.
+3. Run **Solve Calibration** automatically or one stage at a time. The pipeline
+   audits coverage, diagnoses and filters observations, then estimates K1
+   intrinsics and the connected rig in the `cam-1` reference frame.
+4. If cameras move while their lenses and image settings remain unchanged, use
+   **Calibrate Poses** with the saved intrinsics and measured AprilTags. It saves
+   a separate profile referenced to a tag, preserving the original calibration.
 
-Dashboard version 0.2 adds session-based ChArUco acquisition to **Devices > Calibration > ChArUco Capture**. The physical board profile is tracked in `config\charuco-board.json`:
+Profiles include per-camera quality and explicit coordinate conventions.
+Incomplete or invalidated profiles are unavailable for reconstruction. See the
+[calibration reference](../scripts/calibration/README.md) for stages and outputs.
 
-- 8 columns by 11 rows
-- 0.067 m square length
-- 0.050 m marker length
-- OpenCV dictionary `DICT_4X4_50`
+## Reconstruction and review
 
-Choose the participating phones, reference camera, pose count, and time between poses. Session creation performs CameraScope preflight, applies color once, pauses H.264 preview, arms the synchronized YUV/JPEG pipeline, refreshes clock synchronization, aligns sensor phase once, and sends one complete scheduled sequence to every phone. Each phone captures pose `i` locally at `T + i × interval`; no PC command is sent between poses. The batch report is expanded into independent pose records under `captures\multi-phone-splat\calibration\<session>\session.json`. **Finish + Transfer Session** pulls the batch over ADB and restores previews once; cancelling also restores them. Camera IDs come from the inventory (`cam-1`, `cam-2`, and so on), so an IP address change does not alter geometric identity.
+**Splat Gen** accepts a transferred dataset, at least three selected cameras,
+and either a saved calibration profile or COLMAP-estimated geometry. Choose
+**Official 3DGS** for one timestamp or **Official 4DGS** for the sequence, then
+press **Train**. Preparation, geometry checks, export, and training run in order.
+Each execution receives its own output directory and configuration record.
 
-## Geometric Calibration
+**Splat review** opens trained 3DGS PLYs and 4DGS temporal sequences in the
+patched [SuperSplat editor](../patches/supersplat/README.md). Sequence crop and
+export preserve the selected box across timestamps.
 
-Start **New Auto Session** to arm the selected phones. Once ready, the server captures one synchronized image per phone automatically, waiting two seconds by default after each completed pose before starting the next one. **Stop Auto Capture** pauses future poses without interrupting an in-progress save, and **Resume Auto Capture** continues the same session. **Finish + Transfer Session** transfers all stored poses in one batch.
-
-To improve a provisional solution, choose a completed dataset in **Session to Extend** and press **Continue Selected Session**. The same camera selection is required. Existing manifests and pose numbers are retained, new poses continue at the next index, and the next **Finish + Transfer Session** transfers only those new captures. The session remains marked **Needs Re-solve** until **Re-solve with N Poses** completes successfully over the accumulated dataset.
-
-Install the solver environment with `requirements-calibration.txt` in `.venv-calibration`. In **Solve Calibration**, select a transferred session, choose the AprilTag family, enter the measured black-square tag size in meters, and run **Generate Calibration Profile**. The dashboard launches `scripts\charuco_calibrate.py` and writes:
-
-- `analysis\calibration\intrinsics.json`
-- `analysis\calibration\extrinsics.json`
-- `analysis\calibration\apriltag-map.json`
-- `analysis\calibration\calibration-summary.json`
-
-The summary reports valid and rejected ChArUco views, accepted and rejected board poses, and RMS reprojection error for each camera. ChArUco is the only source of intrinsics. Intrinsic calibration iteratively removes high-error views; board poses use PnP RANSAC and refinement; and inconsistent pairwise transforms are filtered before the camera graph is assembled. The selected initial reference camera is a temporary origin used only to connect that graph. The solver then freezes the intrinsics and jointly refines camera and fixed-tag poses with a Huber loss from AprilTag corner observations shared by at least two cameras, filters high-error observations, and performs a second refinement pass. Finally, it rebases every camera and tag into the AprilTag `0` coordinate frame. The output convention is `cameraFromReferenceTag` for camera poses and `referenceTagFromTag` for the tag map; the matrix for tag `0` is identity. A ready profile requires tag `0` to have robust multicamera support. A provisional or unstable camera remains visible in the report and should be recaptured before the calibration is used as a final metric result.
-
-In **Quick Recalibration**, select a solved profile and the camera that moved. **Capture Array + Recalibrate** pauses the calibrated array, records and transfers one synchronized JPEG per camera, and restores every preview afterward. Tags mapped by only one camera are excluded. Stationary-camera observations validate the saved map, while all accepted corners in the target image are solved jointly with RANSAC and nonlinear PnP refinement. The output under `analysis\calibration\quick-recalibration` includes `cameraFromTag0`, position and rotation deltas from the saved pose, reprojection RMS, inlier count, accepted/rejected tags, and per-camera array health. A ready result requires at least two accepted tags, RMS at or below 4 px, and at least one stationary camera consistent with the saved map.
-
-Recalibration results are pose candidates and do not alter reconstruction geometry automatically. Select a saved result, inspect its quality metrics, and press **Use Pose for Splats** to promote a `READY` candidate. The dashboard saves the previous `extrinsics.json` and calibration summary under `quick-recalibration\history`, then replaces only the selected camera in the active extrinsics file. Splat Gen reads that active file through the same calibration summary, so no additional profile selection is required after promotion.
-
-## Calibrated Splat Generation
-
-In **Splat > Splat Gen**, **Input Session** chooses a transferred volumetric capture. Calibration acquisition sessions are excluded. **Frame Scope** chooses every synchronized instant in that session or one specific `frame-*` folder. **Capture + Transfer 1 Frame** creates a new synchronized one-frame input session without starting DA3; after transfer, select that session and compute it.
-
-The DA3 demo lets the operator select any subset of at least two available cameras. **My Tag 0 Calibration** scales the selected cameras' intrinsics to the image resolution, removes OpenCV lens distortion, and calls DA3 with metric world-to-camera extrinsics in the AprilTag `0` frame. **DA3 Estimated Poses** sends only the selected source images and enables DA3 ray-pose estimation, which is useful for comparing the reconstruction without custom extrinsics. The simplified runner exports only `gs_ply/0000.ply` plus a small input metadata JSON—no GLB, depth visualization, or video.
-
-Sequence generation uses one persistent Python process and one DA3 model instance for all frames. Completed `gs_ply/0000.ply` frames are skipped when a stopped run is resumed. A selected camera missing from an individual frame produces a warning and that frame continues with the remaining selected cameras when at least two are available.
-
-Use the same physical camera/lens selection used during calibration. A changed zoom, digital crop, camera facing, or incompatible aspect ratio requires new intrinsics. A missing camera is allowed, but every image present in a frame must have solved intrinsics and extrinsics in the selected profile.
-
-**Splat Review** discovers each `gs_ply/0000.ply` output and renders its native Gaussian position, scale, rotation, opacity, and color. It does not use the `scene.glb` point-cloud preview.
+**AT-GS Generate / AT-GS Review** provides a separate calibrated, masked surface
+reconstruction workflow with SAM selection and a native CUDA viewer. See the
+[AT-GS guide](atgs.md). **DA3 Pseudo-4D** generates independent per-frame splats
+for quick demonstrations, as described below.
 
 ### Pseudo-4D DA3 demo
 
@@ -80,30 +71,9 @@ For a direct command-line reconstruction using the same generator:
 
 Then run `npm start`, open `http://127.0.0.1:4173`, and select the generated pseudo-4D session in **Splat Review**. The first review request computes stabilization metadata; later requests use an in-memory cache until a PLY changes.
 
-## Components
-
-- CameraScope: `C:\Users\EXP_Research\OneDrive - Rice University\Documents\GitHub\CameraScope`
-- CameraScope CLI: `scripts\camerascope_cli.py`
-- Depth-Anything-3: `C:\Users\EXP_Research\repo\Depth-Anything-3`
-- Configurable phone inventory: `config\phone-inventory.json`
-- Dashboard backend: `server.js` and `lib\camerascope-capture.js`
-- PowerShell entry point: `scripts\multi_phone_splat_workflow.ps1`
-
-The dashboard settings can override `cameraScopeRoot`, `pythonExecutable`, `adbExecutable`, output root, phone IPs, ADB serials, and phone selection.
-
-### Windows Triton acceleration
-
-The DA3 virtual environment uses PyTorch 2.11 with CUDA 12.8. Its compatible Windows Triton build is pinned to 3.6:
-
-```powershell
-C:\Users\EXP_Research\repo\Depth-Anything-3\venv\Scripts\python.exe -m pip install triton-windows==3.6.0.post26
-```
-
-Do not upgrade this pin independently of PyTorch. PyTorch 2.11 expects the Triton 3.6 API.
-
 ## Phase-Aligned Capture
 
-Every dashboard Capture or Full Pipeline run performs this sequence:
+Synchronized capture uses CameraScope clock synchronization and sequence scheduling:
 
 ```powershell
 python <CAMERASCOPE_ROOT>\scripts\camerascope_cli.py sync-many `
@@ -154,6 +124,22 @@ Sequence JPEGs remain on each phone under CameraScope's `transfer` directory. Th
 adb -s <serial> pull <frames[].file> <session-frame-directory>
 ```
 
+With **System Config > Phone Connection > Wireless (no USB)**, the same exact
+paths are requested through CameraScope's UDP `uploadFile` command. Phones push
+the original bytes to a temporary HTTP receiver bound to the configured PC IP
+and wireless transfer port (default TCP 8080). The localhost dashboard API is
+not exposed on that port. A unique URL and token associate every upload with its
+expected phone file; full and chunked uploads are checked for filename, chunk
+order and total size before publishing the local file. Failed transfers appear
+in the manifest and can be retried. Current configured IPs are resolved by stable
+camera ID, while the manifest retains the capture report's original host/timing.
+
+Wireless mode runs without ADB, including calibration and configuration review.
+Open CameraScope manually, keep the phones on the PC network, and allow the
+configured TCP port through the firewall. Missing UDP capture notifications
+cannot currently be recovered over Wi-Fi; incomplete capture reports remain
+errors. `transferTransport` in each new frame manifest records `usb` or `wireless`.
+
 It does not use `upload-file --capture-report` for sequence transfer. Files are grouped into one folder per `sequenceIndex`, with one manifest record per selected phone, including saved, dropped, and transfer-failure states.
 
 ```text
@@ -164,9 +150,9 @@ captures\multi-phone-splat\frames\<session>\
     camerascope-sequence.json
     camerascope-sequence.csv
   frame-000000-leader-<ns>\
-    cam101-<CameraScope JPEG>
+    cam-1-<CameraScope JPEG>
     ...
-    cam108-<CameraScope JPEG>
+    cam-8-<CameraScope JPEG>
 ```
 
 ## Dashboard Operation
@@ -176,8 +162,8 @@ captures\multi-phone-splat\frames\<session>\
 3. In Color Processing, either apply manual fleet settings or select a leader and run Sync Automatic Color. The automatic operation waits for leader AWB convergence and lock, freezes the resulting manual snapshot, applies it to every follower, and verifies the requested state phone by phone.
 4. Choose the prefix, frame count, JPEG quality, and Align Before Capture. Saved color settings are reapplied immediately before the synchronized sequence.
 5. Use Wake / Relaunch First only when the operator wants ADB to wake, unlock, and restart CameraScope visibly as part of preflight.
-6. Run Capture, then Transfer Files, then Compute Splats; or use Full Pipeline.
-7. Review per-phone counts and leader-domain spans, then inspect images by `sequenceIndex` in Sync Review.
+6. Capture and transfer a sequence, then select the transferred dataset in the desired reconstruction workspace.
+7. Review per-phone counts and leader-domain spans, then inspect images by `sequenceIndex` in Frame Review.
 
 The backend prevents overlapping jobs from controlling the selected phones, records all phone results before success, supports cancellation, and kills active subprocesses on Stop.
 

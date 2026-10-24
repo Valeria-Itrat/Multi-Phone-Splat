@@ -1,0 +1,15 @@
+{
+  "frame_start": 0,
+  "resolution": 1,
+  "eval": false,
+  "sh_degree": 1,
+  "use_mask": 1,
+  "random_background": false,
+  "iterations": 15000,
+  "iter_s1": 200,
+  "iter_s2": 800,
+  "surface": true,
+  "optical_flow_normals": true,
+  "l_coh": 1.0,
+  "output_mesh": false
+}

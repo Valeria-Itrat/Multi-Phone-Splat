@@ -41,7 +41,7 @@ test('single-frame calibrated run names stay inside the output root with arbitra
 });
 test('3DGS validates the exact frame; 4DGS always clears any stale single-frame selection', () => {
   const request = { trainingModel: '3dgs', poseSource: 'colmap', frameIndex: 8, calibrationSessionId: 'stale' };
-  assert.deepEqual(generationSelection(request, session), { trainingModel: '3dgs', poseSource: 'colmap', frameIndex: 8, calibrationSessionId: null, cameraIds });
+  assert.deepEqual(generationSelection(request, session), { trainingModel: '3dgs', poseSource: 'colmap', frameIndex: 8, calibrationSessionId: null, cameraIds, downscale: 4 });
   for (const frameIndex of [null, '', undefined, 8.5, 0, 99]) assert.throws(() => generationSelection({ ...request, frameIndex }, session), /frame/i);
   assert.equal(generationSelection({ ...request, trainingModel: '4dgs' }, session).frameIndex, null);
   assert.throws(() => generationSelection({ ...request, trainingModel: '4dgs' }, { frames: [{ index: 7 }] }), /two frames/);
@@ -60,6 +60,16 @@ test('camera selection validates dataset membership and enough views in every in
   assert.equal(generationSelection({ ...request, trainingModel: '3dgs', frameIndex: 7 }, partial).frameIndex, 7);
 });
 
+test('resolution accepts supported reductions and rejects invalid requests', () => {
+  const request = { trainingModel: '4dgs', poseSource: 'calibration' };
+  for (const downscale of [1, 2, 3, 4, '3']) {
+    assert.equal(generationSelection({ ...request, downscale }, session).downscale, Number(downscale));
+  }
+  for (const downscale of [null, '', 0, 5, -1, 1.5, true, 'native', []]) {
+    assert.throws(() => generationSelection({ ...request, downscale }, session), /resolution/);
+  }
+});
+
 function dashboard() {
   const html = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
@@ -76,7 +86,8 @@ function dashboard() {
   el('splatTrainingModel').value = '3dgs';
   el('splatGeometrySource').value = 'colmap';
   el('splatTrainingFrame').value = '7';
-  run(`dynamic4dData = { generationApiVersion: 2, sessions: [{ session: 'dataset', frameCount: 2, ...${JSON.stringify(session)} }], runs: [] }; job = { state: 'idle' };`);
+  el('splatImageDownscale').value = '4';
+  run(`dynamic4dData = { generationApiVersion: 3, sessions: [{ session: 'dataset', frameCount: 2, ...${JSON.stringify(session)} }], runs: [] }; job = { state: 'idle' };`);
   return { run, el, context };
 }
 
@@ -97,7 +108,22 @@ test('model and geometry controls conditionally show frame and profile without b
   assert.equal(el('trainDynamic4d').disabled, false);
   const request = JSON.parse(run('JSON.stringify(dynamic4dRequest())'));
   assert.deepEqual(request, { command: 'train', dynamicSession: 'dataset', poseSource: 'calibration',
-    trainingModel: '4dgs', calibrationSessionId: 'profile', frameIndex: null, cameraIds });
+    trainingModel: '4dgs', calibrationSessionId: 'profile', frameIndex: null, cameraIds, downscale: 4 });
+});
+
+test('resolution reaches requests and distinguishes runs made at other sizes', () => {
+  const { run, el } = dashboard();
+  run(`dynamic4dData.runs = [{ command: 'train', dynamicSession: 'dataset', trainingModel: '3dgs', poseSource: 'colmap', frameIndex: 7, status: 'failed', failure: 'old 1/4 failure' }]; updateDynamic4dRunActions();`);
+  assert.equal(el('dynamic4dState').textContent, 'FAILED');
+  el('splatImageDownscale').value = '3';
+  run('updateDynamic4dRunActions()');
+  assert.equal(el('dynamic4dState').textContent, 'READY');
+  assert.equal(run('dynamic4dRequest().downscale'), 3);
+  assert.match(el('splatResolutionHint').textContent, /640 × 360/);
+  run('job.state = "running"; updateDynamic4dRunActions()');
+  assert.equal(el('splatImageDownscale').disabled, true);
+  run('job.state = "idle"; dynamic4dData.generationApiVersion = 2; updateDynamic4dRunActions()');
+  assert.equal(el('trainDynamic4d').disabled, true);
 });
 
 test('loading, calibration execution and a pending training request lock the action', () => {
@@ -200,17 +226,19 @@ test('COLMAP bypasses calibration lookup while a chosen profile gets resolved pa
       captureService: { running: false }, calibrationJob: { state: 'idle' }
     });
     vm.runInContext(`let job = { state: 'idle' }; let dynamic4dProcess = null; ${action}`, context);
-    context.request = { dynamicSession: 'dataset', trainingModel: '3dgs', poseSource, frameIndex: 8, calibrationSessionId: 'profile', cameraIds: ['cam-1', 'cam-2', 'cam-10'] };
+    context.request = { dynamicSession: 'dataset', trainingModel: '3dgs', poseSource, frameIndex: 8, calibrationSessionId: 'profile', cameraIds: ['cam-1', 'cam-2', 'cam-10'], downscale: 3 };
     vm.runInContext('runSplatGeneration(request)', context);
     assert.equal(lookups, poseSource === 'calibration' ? 1 : 0);
     const config = [...writes].find(([file]) => path.basename(file) === 'config.json')[1];
     assert.equal(config.poseSource, poseSource);
+    assert.equal(config.downscale, 3);
     assert.deepEqual(config.cameraIds, ['cam-1', 'cam-2', 'cam-10']);
     assert.equal(path.dirname(config.outputDirectory), root);
     assert.ok(fs.existsSync(config.outputDirectory));
     const manifest = writes.get(path.join(config.outputDirectory, 'run.json'));
     assert.equal(path.basename(config.outputDirectory), manifest.runId);
     assert.equal(manifest.dynamicSession, 'dataset');
+    assert.equal(manifest.downscale, 3);
     assert.ok(manifest.runLabel);
     if (poseSource === 'colmap') assert.equal(config.calibrationSummary, null);
     else assert.equal(writes.get(config.calibrationSummary).outputs.intrinsics, 'resolved-intrinsics');

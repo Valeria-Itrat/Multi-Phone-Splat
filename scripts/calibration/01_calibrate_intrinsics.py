@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from common import (
+    calibration_model_flags,
     default_output_dir,
     filter_observations_by_selection,
     selected_charuco_observations,
@@ -22,7 +23,7 @@ def main() -> int:
     parser.add_argument("--session", type=Path, required=True)
     parser.add_argument("--min-corners", type=int, default=8)
     parser.add_argument("--selection", type=Path)
-    parser.add_argument("--model", choices=("opencv_pinhole", "pinhole_k1"), default="opencv_pinhole")
+    parser.add_argument("--model", choices=("opencv_pinhole", "pinhole_k1", "pinhole_k1_k2"), default="opencv_pinhole")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
@@ -54,9 +55,7 @@ def main() -> int:
             np.asarray(row["charucoIds"], np.int32).reshape(-1, 1)
             for row in rows
         ]
-        flags = 0
-        if args.model == "pinhole_k1":
-            flags = cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3
+        flags = calibration_model_flags(args.model)
         calibration = cv2.aruco.calibrateCameraCharucoExtended(
             corners, ids, board, image_size, None, None, flags=flags
         )

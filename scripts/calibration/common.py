@@ -17,6 +17,25 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
+def calibration_model_flags(model: str) -> int:
+    """Keep tangential and higher radial terms zero for the restricted models."""
+    if model == "opencv_pinhole":
+        return 0
+    if model == "pinhole_k1":
+        return cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K2 | cv2.CALIB_FIX_K3
+    if model == "pinhole_k1_k2":
+        return cv2.CALIB_ZERO_TANGENT_DIST | cv2.CALIB_FIX_K3
+    raise ValueError(f"Unsupported intrinsic model: {model}")
+
+
+def radial_parameter_names(model: str) -> tuple[str, ...]:
+    if model == "pinhole_k1":
+        return ("fx", "fy", "cx", "cy", "k1")
+    if model == "pinhole_k1_k2":
+        return ("fx", "fy", "cx", "cy", "k1", "k2")
+    raise ValueError(f"Unsupported radial model: {model}")
+
+
 def load_json(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 

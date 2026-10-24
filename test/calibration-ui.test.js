@@ -111,3 +111,39 @@ test('run sends the selected mode and next stage once, and restores controls aft
   assert.equal(el('runCalibrationBtn').disabled, false);
   assert.equal(el('toast').textContent, 'Workflow busy');
 });
+
+test('pose calibration checks selected camera intrinsic coverage and blocks overlapping workflows', () => {
+  const { run, el } = dashboard();
+  run(`cfg = { phones: [{ id: 'cam-1', ip: 'host-1' }, { id: 'cam-2', ip: 'host-2' }] };
+    poseCalibrationData = { profiles: [{ id: 'saved', label: 'Saved intrinsics', cameraIds: ['cam-1', 'cam-2'] }], sessions: [], job: { state: 'idle' } };`);
+  el('poseIntrinsicProfile').value = 'saved';
+  run('renderPoseCalibration()');
+  assert.equal(el('capturePoseCalibrationBtn').disabled, false);
+  assert.match(el('poseIntrinsicCoverage').textContent, /2 selected cameras/);
+  run("cfg.phones.push({ id: 'cam-3', ip: 'host-3' }); renderPoseCalibration();");
+  assert.equal(el('capturePoseCalibrationBtn').disabled, true);
+  assert.match(el('poseIntrinsicCoverage').textContent, /Missing intrinsics for: cam-3/);
+  run("cfg.phones.pop(); poseCalibrationData.job.state = 'running'; renderPoseCalibration();");
+  assert.equal(el('capturePoseCalibrationBtn').disabled, true);
+  assert.equal(el('poseTagSize').disabled, true);
+  run("poseCalibrationData.job.state = 'idle'; job.state = 'running'; renderPoseCalibration();");
+  assert.equal(el('capturePoseCalibrationBtn').disabled, true);
+});
+
+test('pose results retain run selection and expose geometry failures instead of claiming readiness', () => {
+  const { run, el } = dashboard();
+  run(`poseCalibrationData.sessions = [{ id: 'pose-test', status: 'complete', result: { status: 'needs_review', tagCount: 2, extrinsicsSolved: 1, coordinateFrame: 'apriltag:7', cameraQuality: {
+    'cam-1': { solved: true, status: 'ready', detectedTagIds: [7, 8], acceptedTagIds: [7, 8], sharedTagIds: [7], rmsReprojectionErrorPx: .42, previewFile: 'camera-001.jpg' },
+    'cam-2': { solved: false, status: 'disconnected', detectedTagIds: [9], acceptedTagIds: [], sharedTagIds: [], rmsReprojectionErrorPx: null }
+  } } }];`);
+  el('poseCalibrationSession').value = 'pose-test';
+  run('renderPoseCalibration()');
+  assert.equal(el('poseCalibrationQuality').textContent, 'NEEDS REVIEW');
+  assert.match(el('poseCameraQuality').innerHTML, /No tag path to the reference/);
+  assert.match(el('poseCameraQuality').innerHTML, /0.420/);
+  assert.match(el('poseCalibrationSummary').textContent, /1 \/ 2 cameras/);
+  assert.match(el('poseCalibrationPreviews').innerHTML, /cameraId=cam-1/);
+  assert.match(el('poseCalibrationReport').innerHTML, /sessionId=pose-test/);
+  run("poseCalibrationData.sessions.unshift({ id: 'newer', status: 'failed', failure: 'Transfer failed' }); renderPoseCalibration();");
+  assert.equal(el('poseCalibrationSession').value, 'pose-test');
+});

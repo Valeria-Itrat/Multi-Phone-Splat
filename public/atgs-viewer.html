@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AT-GS · Native review</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%239ee4bb'/%3E%3Ctext x='20' y='28' text-anchor='middle' font-family='sans-serif' font-size='25' fill='%23143322'%3EA%3C/text%3E%3C/svg%3E">
+<style>
+:root{font-family:Segoe UI,system-ui,sans-serif;color:#edf3fa;background:#0a0d12;color-scheme:dark;--line:#ffffff20;--muted:#9facbf;--green:#9ee4bb}
+*{box-sizing:border-box}body{margin:0;height:100dvh;overflow:hidden}button,select{font:inherit;color:inherit;background:#202a38;border:1px solid var(--line);border-radius:7px;padding:9px 12px}button{cursor:pointer}button:hover{background:#344358}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--green)}button.active{background:#224c39;color:#c4f4d4}header{height:65px;padding:0 22px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;background:#111820}.brand{font-size:17px;font-weight:650}.badge{font-size:11px;letter-spacing:.07em;color:var(--green);padding:5px 8px;border:1px solid #9ee4bb42;border-radius:4px}.subtitle{font-size:12px;color:var(--muted)}.spacer{flex:1}main{height:calc(100dvh - 65px);display:grid;grid-template-rows:1fr auto}.viewport{min-height:0;position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#1d2632,#0a0e15 72%)}canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}canvas:active{cursor:grabbing}.help{position:absolute;left:20px;bottom:18px;color:#cbd5e2;font-size:12px;padding:8px 11px;background:#0b101cc9;border:1px solid var(--line);border-radius:7px;pointer-events:none}.viewtag{position:absolute;top:17px;left:20px;display:flex;gap:8px;font-size:12px;pointer-events:none}.viewtag span{background:#0a101dce;border:1px solid var(--line);padding:7px 10px;border-radius:6px}.controls{padding:15px 22px 16px;background:#111820;border-top:1px solid var(--line)}.toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.field{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}.field select{font-size:13px;color:#edf3fa}.timeline{display:flex;align-items:center;gap:14px;margin-top:15px}.timeline input{width:100%;accent-color:var(--green);cursor:pointer}.frame{font-size:13px;min-width:155px;font-variant-numeric:tabular-nums}.stats{margin-top:10px;font-size:11px;color:var(--muted);display:flex;justify-content:space-between;gap:15px}#play{background:#b2edc9;color:#143322;min-width:112px;font-weight:650}#error{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:18px;background:#3c222a;border-radius:10px;max-width:600px}#loading{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);pointer-events:none}body.hide-controls .controls{display:none}body.hide-controls .help{display:none}button.icon{padding:8px 11px}a{color:inherit}@media(max-width:720px){.subtitle,.badge,.stats .dataset{display:none}header{padding:0 12px}.controls{padding:12px}.help{font-size:10px;left:10px}.frame{min-width:125px;font-size:11px}.toolbar{gap:6px}.field{font-size:11px}}
+[hidden]{display:none!important}.frame{white-space:nowrap}</style>
+<header><div><div class="brand">AT-GS <span style="font-weight:350;color:#94a8bc">/ <span id="sessionName">Session</span></span></div><div class="subtitle">Sequence with SAM masks</div></div><span class="badge">NATIVE SURFACES</span><div class="spacer"></div><button id="hide" title="Toggle controls (H)">Hide controls</button><button id="fullscreen" title="Fullscreen">⛶</button></header>
+<main><div class="viewport" id="viewport"><canvas id="canvas" aria-label="Interactive 3D view of the AT-GS sequence"></canvas><div id="loading">Loading native renderer…</div><div id="error" hidden></div><div class="viewtag"><span id="cameraTag">cam-5</span><span id="modeTag">Full scene</span></div><div class="help">Drag: orbit · Shift + drag: pan · Scroll: zoom · Space: play · R: reset</div></div>
+<section class="controls" aria-label="Playback controls"><div class="toolbar"><button id="play">▶ Play</button><label class="field">Camera <select id="camera" aria-label="Starting camera"></select></label><button id="reset">Reset view</button><button id="rotate" title="Rotate image 90 degrees">↻ Orientation</button><label class="field"><input type="checkbox" id="crop"> Apply saved box</label><div class="spacer"></div><label class="field">Resolution <select id="quality"><option value="1">480 × 270</option><option value="2">960 × 540</option></select></label><label class="field">Speed <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option></select></label></div>
+<div class="timeline"><span class="frame" id="frameLabel">Frame 1 / 30 · source 7</span><input type="range" id="frame" aria-label="Sequence frame" min="0" max="29" value="0" step="1"></div><div class="stats"><span id="stats">Connecting to the local GPU…</span><span class="dataset">AT-GS native renderer</span></div></section></main>
+<link rel="stylesheet" href="/atgs-controls.css"><script src="/atgs-controls.js"></script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),canvas=$('canvas'),ctx=canvas.getContext('2d');
+const run=new URLSearchParams(location.search).get('run');
+const api=(endpoint,query='')=>'/api/atgs/'+endpoint+'?run='+encodeURIComponent(run)+(query?'&'+query:'');
+const state={frame:0,camera:'cam-5',yaw:0,pitch:0,zoom:1,panx:0,pany:0,crop:false,quality:1};
+let meta,imageBitmap,playing=false,dirty=true,revision=0,inFlight=false,turns=1,lastShown=0,playStart=0,playFrame=0,shownFrame=0;
+let fpsSamples=[],pointer=null,ready=false,lastError=false;
+function mark(){dirty=true;revision++;}
+function reset(){Object.assign(state,{yaw:0,pitch:0,zoom:1,panx:0,pany:0});mark();}
+function draw(){
+ const dpr=Math.min(devicePixelRatio||1,2),w=canvas.clientWidth,h=canvas.clientHeight;
+ if(canvas.width!==Math.round(w*dpr)||canvas.height!==Math.round(h*dpr)){canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr);}
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ if(!imageBitmap)return;
+ const odd=turns%2,iw=odd?imageBitmap.height:imageBitmap.width,ih=odd?imageBitmap.width:imageBitmap.height;
+ const scale=Math.min(w/iw,h/ih);ctx.save();ctx.translate(w/2,h/2);ctx.rotate(turns*Math.PI/2);
+ ctx.drawImage(imageBitmap,-imageBitmap.width*scale/2,-imageBitmap.height*scale/2,imageBitmap.width*scale,imageBitmap.height*scale);ctx.restore();
+}
+new ResizeObserver(draw).observe($('viewport'));
+function display(frame,view=state){
+ shownFrame=frame;$('frame').value=frame;$('frameLabel').textContent=`Frame ${frame+1} / ${meta.frameCount} · source ${meta.sourceFrames?.[frame]??frame+meta.sourceStart}`;
+ $('cameraTag').textContent=view.camera+(view.yaw||view.pitch||view.panx||view.pany||view.zoom!==1?' · free view':' · calibrated');
+ $('modeTag').textContent=view.crop?'Saved box':'Subject · SAM masks';
+}
+function playToggle(){
+ if(!ready)return;playing=!playing;playStart=performance.now();playFrame=shownFrame;
+ $('play').textContent=playing?'❚❚ Pause':'▶ Play';if(!playing)state.frame=shownFrame;mark();
+}
+function pause(){if(playing)playToggle();}
+window.addEventListener('message',e=>{if(e.origin===location.origin&&e.source===window.parent&&e.data?.type==='atgs-pause')pause();});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause();});
+async function renderFrame(now){
+ if(document.hidden||!ready||inFlight||(!dirty&&!playing))return;
+ if(playing){
+  const next=(playFrame+Math.floor((now-playStart)/1000*meta.fps*Number($('speed').value)))%meta.frameCount;
+  if(!dirty&&next===shownFrame)return;state.frame=next;
+ }
+ inFlight=true;dirty=false;const version=revision,snapshot={...state},started=performance.now();
+ try{
+  const params=new URLSearchParams({...snapshot,crop:snapshot.crop?'1':'0'});
+  const response=await fetch(api('render',params),{cache:'no-store'});
+  if(!response.ok)throw new Error((await response.json()).error||`Error ${response.status}`);
+  const bitmap=await createImageBitmap(await response.blob());
+  if(version!==revision){dirty=true;bitmap.close();return;}
+  if(imageBitmap)imageBitmap.close();imageBitmap=bitmap;draw();display(snapshot.frame,snapshot);
+  const nowDone=performance.now();if(lastShown&&playing){fpsSamples.push(1000/(nowDone-lastShown));if(fpsSamples.length>20)fpsSamples.shift();}lastShown=nowDone;
+  const fps=fpsSamples.length?(fpsSamples.reduce((a,b)=>a+b)/fpsSamples.length).toFixed(1):'—';
+  const count=Number(response.headers.get('X-Surfel-Count')||meta.counts[snapshot.frame]);
+  $('stats').textContent=`${count.toLocaleString('en')} surfels · render ${response.headers.get('X-Render-Ms')} ms · ${playing?fps+' display FPS':'paused'} · ${meta.gpu}`;
+  $('loading').hidden=true;$('loading').style.display='none';$('error').hidden=true;lastError=false;
+ }catch(error){pause();$('error').textContent='Render failed: '+error.message+'. Check the local renderer status in AT-GS Review.';$('error').hidden=false;lastError=true;}
+ finally{inFlight=false;}
+}
+function loop(now){renderFrame(now);requestAnimationFrame(loop);}
+$('play').onclick=playToggle;$('reset').onclick=reset;
+$('frame').oninput=()=>{pause();state.frame=Number($('frame').value);mark();};
+$('camera').onchange=()=>{state.camera=$('camera').value;reset();};
+$('crop').onchange=()=>{state.crop=$('crop').checked;mark();};
+$('quality').onchange=()=>{state.quality=Number($('quality').value);mark();};
+$('speed').onchange=()=>{playStart=performance.now();playFrame=shownFrame;};
+$('rotate').onclick=()=>{turns=(turns+1)%4;draw();};
+$('hide').onclick=()=>{document.body.classList.toggle('hide-controls');$('hide').textContent=document.body.classList.contains('hide-controls')?'Show controls':'Hide controls';};
+$('fullscreen').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else document.documentElement.requestFullscreen();};
+canvas.onpointerdown=e=>{if(e.button!==0&&e.button!==2)return;pointer={id:e.pointerId,x:e.clientX,y:e.clientY,pan:e.shiftKey||e.button===2};canvas.setPointerCapture(e.pointerId);};
+canvas.onpointermove=e=>{
+ if(!pointer||pointer.id!==e.pointerId)return;
+ const dx=e.clientX-pointer.x,dy=e.clientY-pointer.y;pointer.x=e.clientX;pointer.y=e.clientY;
+ const a=-turns*Math.PI/2,rx=dx*Math.cos(a)-dy*Math.sin(a),ry=dx*Math.sin(a)+dy*Math.cos(a);
+ if(pointer.pan){state.panx=Math.max(-20,Math.min(20,state.panx-rx*meta.sceneScale*state.zoom/canvas.clientHeight));state.pany=Math.max(-20,Math.min(20,state.pany-ry*meta.sceneScale*state.zoom/canvas.clientHeight));}
+ else{state.yaw=((state.yaw-rx*.22+540)%360)-180;state.pitch=Math.max(-89,Math.min(89,state.pitch+ry*.22));}mark();
+};
+canvas.onpointerup=canvas.onpointercancel=e=>{pointer=null;};canvas.oncontextmenu=e=>e.preventDefault();
+canvas.addEventListener('wheel',e=>{e.preventDefault();state.zoom=Math.max(.1,Math.min(8,state.zoom*Math.exp(e.deltaY*.001)));mark();},{passive:false});
+document.addEventListener('keydown',e=>{if(e.defaultPrevented||e.target.closest('input,select,button,[role="combobox"]'))return;if(e.code==='Space'){e.preventDefault();playToggle();}else if(e.key.toLowerCase()==='r')reset();else if(e.key.toLowerCase()==='h')$('hide').click();});
+fetch(api('meta')).then(r=>{if(!r.ok)throw new Error('Renderer unavailable');return r.json();}).then(data=>{
+ meta=data;state.camera=meta.defaultCamera;turns=meta.turns||0;state.crop=Boolean(meta.hasCrop);$('crop').checked=state.crop;
+ $('sessionName').textContent=meta.session;document.title='AT-GS · '+meta.session;
+ document.querySelector('.subtitle').textContent=`${meta.frameCount} frames · ${meta.cameras.length} cameras · SAM 2.1`;
+ document.querySelector('.dataset').textContent=`${meta.fps.toFixed(2)} capture FPS · native renderer`;
+ $('quality').options[0].textContent=meta.imageSize.join(' × ');$('quality').options[1].textContent=meta.imageSize.map(x=>x*2).join(' × ');
+ $('crop').disabled=!meta.hasCrop;$('crop').parentElement.hidden=!meta.hasCrop;
+ for(const name of meta.cameras){const option=new Option(name,name,name===state.camera,name===state.camera);$('camera').add(option);}
+ atgsControls.sync();
+ $('frame').max=meta.frameCount-1;ready=true;display(0);requestAnimationFrame(loop);
+}).catch(error=>{$('loading').textContent='Could not start viewer: '+error.message;});
+</script>
+</html>

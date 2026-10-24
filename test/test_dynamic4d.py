@@ -58,6 +58,35 @@ class Dynamic4dTests(unittest.TestCase):
         self.assertEqual(quality["status"], "ready")
         self.assertTrue(quality["trainingRecommended"])
 
+    def test_disconnected_feature_groups_are_valid_only_with_fixed_calibration(self):
+        metrics = {
+            "pointCount": 658,
+            "reprojectionErrorPx": {"median": 0.49, "p95": 2.59, "within4PxRatio": 1.0},
+            "meanTrackLength": 3.77, "cheiralityFailureRatio": 0.0,
+            "triangulationAngleDeg": {"median": 13.85},
+            "cameraGraphConnected": False, "minimumStrongPairDegree": 4,
+            "perCamera": [{"pointCount": 90} for _ in range(11)],
+        }
+        estimated = _quality_assessment(metrics, 500)
+        self.assertEqual(estimated["status"], "rejected")
+        calibrated = _quality_assessment(metrics, 500, fixed_calibration=True)
+        self.assertTrue(calibrated["trainingRecommended"])
+        connectivity = next(check for check in calibrated["checks"] if check["id"] == "camera-connectivity")
+        self.assertFalse(connectivity["graphConnected"])
+        self.assertFalse(connectivity["connectedGraphRequired"])
+        self.assertTrue(calibrated["notes"])
+
+        # Calibration does not excuse weak support, poor geometry or missing cameras.
+        for key, value in (
+            ("minimumStrongPairDegree", 0),
+            ("pointCount", 100),
+            ("reprojectionErrorPx", {"median": 3.0, "p95": 8.0, "within4PxRatio": 0.7}),
+            ("perCamera", [{"pointCount": 0}] + metrics["perCamera"][1:]),
+        ):
+            with self.subTest(metric=key):
+                quality = _quality_assessment({**metrics, key: value}, 500, fixed_calibration=True)
+                self.assertFalse(quality["trainingRecommended"])
+
     def test_colmap_filter_removes_short_tracks_high_error_and_spatial_outliers(self):
         class Track:
             def __init__(self, length): self.elements = [object()] * length

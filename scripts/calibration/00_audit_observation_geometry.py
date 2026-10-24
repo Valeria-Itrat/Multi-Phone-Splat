@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from common import load_json, make_charuco, selected_charuco_observations
+from common import calibration_model_flags, selected_charuco_observations
 
 
 def percentile(values, q):
@@ -22,6 +22,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", type=Path, required=True)
     parser.add_argument("--min-corners", type=int, default=8)
+    parser.add_argument("--model", choices=("opencv_pinhole", "pinhole_k1", "pinhole_k1_k2"), default="opencv_pinhole")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
@@ -35,7 +36,8 @@ def main() -> int:
 
     board_points = board.getChessboardCorners().astype(np.float64)
     board_corner_count = len(board_points)
-    payload = {"sessionId": session["id"], "minCorners": args.min_corners, "cameras": {}}
+    flags = calibration_model_flags(args.model)
+    payload = {"sessionId": session["id"], "minCorners": args.min_corners, "model": args.model, "flags": int(flags), "cameras": {}}
 
     print("camera views hull% grid centroidX centroidY bboxArea% tiltSpan distanceRatio idCoverage rms")
     for camera in session["cameras"]:
@@ -49,7 +51,7 @@ def main() -> int:
         corners = [np.asarray(r["charucoCorners"], np.float32).reshape(-1, 1, 2) for r in rows]
         ids = [np.asarray(r["charucoIds"], np.int32).reshape(-1, 1) for r in rows]
         calibration = cv2.aruco.calibrateCameraCharucoExtended(
-            corners, ids, board, image_size, None, None, flags=0
+            corners, ids, board, image_size, None, None, flags=flags
         )
         rms, matrix, distortion, rvecs, tvecs = calibration[:5]
 
