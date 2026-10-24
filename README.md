@@ -41,10 +41,5 @@ running those workflows.
 environments, and exported demos are kept outside version control.
 Run `npm test` for the JavaScript checks.
 
-## Contributors
-
-**[Valeria Itrat Herrera](https://github.com/Valeria-Itrat)** — Rice University ·
-[vi6@rice.edu](mailto:vi6@rice.edu)
-
 This project integrates external research software; see the linked guides for
 upstream repositories, required patches, and their licenses.
