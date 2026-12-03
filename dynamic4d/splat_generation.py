@@ -1,16 +1,19 @@
 """One-command official 3DGS / 4DGS generation for the dashboard."""
 from __future__ import annotations
 
+import re
 import subprocess
 import time
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from .colmap_export import _link_or_copy, export_official_4dgs_dataset
-from .io import Camera, CaptureSession, FrameGroup, load_calibration, write_json
+from .io import Camera, CaptureSession, FrameGroup, load_calibration, read_json, write_json
 from .official_4dgs import train_official_4dgs
+from .full_scene import read_gaussian_ply
 
 
 def select_training_session(session: CaptureSession, model: str, frame_index: int | None,
@@ -39,6 +42,37 @@ def select_training_session(session: CaptureSession, model: str, frame_index: in
         raise ValueError(f"At least three selected camera views are required in each frame: {invalid}. Include more cameras.")
     camera_ids = tuple(sorted({camera_id for frame in frames for camera_id in frame.images}))
     return CaptureSession(session.root, frames, camera_ids)
+
+
+def load_unity_cameras(session: CaptureSession) -> dict[str, Camera]:
+    meta = read_json(session.root / "unity-frames.json")
+    selected = {group.index for group in session.frames}
+    flip = np.diag([1., -1., 1.])
+    cameras = {}
+    for frame in meta["frames"]:
+        if frame["frame"] not in selected:
+            continue
+        for pose in frame["poses"]:
+            camera_id = f"cam-{int(pose['camera'].split('_')[1])}"
+            if camera_id not in session.camera_ids:
+                continue
+            if not pose.get("pinhole"):
+                raise ValueError("This Unity take has no recorded pinhole projection")
+            # Unity camera-to-world (+Y up) to OpenCV world-to-camera (+Y down).
+            rotation = Rotation.from_quat([pose[k] for k in ("qx", "qy", "qz", "qw")]).as_matrix()
+            center = flip @ [pose[k] for k in ("px", "py", "pz")]
+            view = np.eye(4)
+            view[:3, :3] = flip @ rotation.T @ flip
+            view[:3, 3] = -view[:3, :3] @ center
+            matrix = np.array([[pose["fx"], 0., pose["cx"]], [0., pose["fy"], pose["cy"]], [0., 0., 1.]])
+            if camera_id in cameras:
+                previous = cameras[camera_id]
+                if not (np.allclose(view, previous.world_to_camera, atol=1e-5, rtol=0)
+                        and np.allclose(matrix, previous.matrix, atol=1e-3, rtol=0)):
+                    raise ValueError(f"{camera_id} moves or changes projection. Use one 3DGS frame or a fixed rig for 4DGS.")
+            else:
+                cameras[camera_id] = Camera(camera_id, (meta["width"], meta["height"]), matrix, np.zeros(5), view)
+    return cameras
 
 
 def _reconstruct_colmap_frame(frame: FrameGroup, output: Path, robust: bool) -> Any:
@@ -134,6 +168,42 @@ def validate_training_runtime(model: str, options: dict[str, Any]) -> None:
         raise RuntimeError(f"Official {model.upper()} runtime is not ready: {(result.stderr or result.stdout).strip()}")
 
 
+def assess_3dgs_result(ply: Path, log_path: Path, iterations: int) -> dict[str, Any]:
+    """A successful process exit alone does not mean a usable scene was learned."""
+    problems = []
+    metrics: dict[str, Any] = {}
+    try:
+        gaussians = read_gaussian_ply(ply)
+        metrics["gaussianCount"] = len(gaussians["means"])
+        finite = all(np.isfinite(values).all() for values in gaussians.values())
+        metrics["allFinite"] = bool(finite)
+        if not metrics["gaussianCount"]:
+            problems.append("The trained scene contains no Gaussians")
+        elif not finite:
+            problems.append("The trained scene contains non-finite Gaussian values")
+        else:
+            opacity = 1.0 / (1.0 + np.exp(-np.clip(gaussians["opacities"], -80, 80)))
+            metrics["maximumOpacity"] = float(opacity.max())
+            metrics["visibleGaussianCount"] = int(np.count_nonzero(opacity > 0.05))
+            if not metrics["visibleGaussianCount"]:
+                problems.append("All trained Gaussians are nearly transparent (opacity <= 5%)")
+    except (OSError, ValueError) as error:
+        problems.append(f"The trained PLY is invalid: {error}")
+    log = log_path.read_text(encoding="utf-8", errors="replace")
+    evaluation = re.findall(rf"\[ITER {iterations}\] Evaluating train: L1 (\S+) PSNR (\S+)", log)
+    if not evaluation:
+        problems.append("Final training image evaluation is missing")
+    else:
+        l1, psnr = map(float, evaluation[-1])
+        metrics.update(trainingL1=l1 if np.isfinite(l1) else None, trainingPsnrDb=psnr if np.isfinite(psnr) else None)
+        if not np.isfinite(l1) or not np.isfinite(psnr):
+            problems.append("Final training image evaluation is non-finite")
+        elif psnr < 10:
+            problems.append(f"Training did not reproduce the input images (PSNR {psnr:.2f} dB; minimum 10 dB)")
+    return {"status": "rejected" if problems else "ready", "checksPassed": not problems,
+            "metrics": metrics, "problems": problems}
+
+
 def train_official_3dgs(report: dict[str, Any], output: Path, options: dict[str, Any]) -> dict[str, Any]:
     repository = Path(options["repositoryPath"]).resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -158,12 +228,17 @@ def train_official_3dgs(report: dict[str, Any], output: Path, options: dict[str,
     ply = model_dir / "point_cloud" / f"iteration_{iterations}" / "point_cloud.ply"
     if not ply.is_file():
         raise RuntimeError(f"Official 3DGS did not produce its final PLY: {ply}")
+    quality = assess_3dgs_result(ply, log_path, iterations)
+    write_json(output / "training-quality.json", quality)
+    if not quality["checksPassed"]:
+        raise RuntimeError("3DGS result rejected: " + "; ".join(quality["problems"])
+                           + ". Check camera geometry or use the matching saved calibration. See training-quality.json.")
     result = {"status": "complete", "backend": "graphdeco-inria/gaussian-splatting", "mode": "official-3dgs",
               "cameraProjection": "colmap-principal-point-v1",
               "frameCount": 1, "frameIndex": report["canonicalFrameIndex"], "iterations": iterations,
               "canonicalPly": str(ply.resolve()), "modelDirectory": str(model_dir.resolve()),
               "datasetRoot": report["colmapRoot"], "trainingLog": str(log_path.resolve()),
-              "elapsedSeconds": time.perf_counter() - started}
+              "elapsedSeconds": time.perf_counter() - started, "quality": quality}
     write_json(output / "3dgs-report.json", result)
     return result
 
@@ -179,21 +254,25 @@ def generate_splat(config: dict[str, Any]) -> dict[str, Any]:
     validate_training_runtime(model, options)
     output = Path(config["outputDirectory"])
     pose_source = config["poseSource"]
-    if pose_source not in {"colmap", "calibration"}:
-        raise ValueError("Choose COLMAP or a calibration profile")
+    if pose_source not in {"colmap", "calibration", "unity"}:
+        raise ValueError("Unknown camera geometry source")
     canonical = next((frame for frame in session.frames if set(frame.images) == set(session.camera_ids)), None)
     if canonical is None:
         raise ValueError("COLMAP initialization needs one frame containing all dataset cameras")
     print('SPLAT_STAGE:geometry', flush=True)
-    cameras = (load_calibration(Path(config["calibrationSummary"])) if pose_source == "calibration"
-               else estimate_colmap_cameras(session, canonical.index, output / "colmap-reconstruction"))
+    if pose_source == "unity":
+        cameras = load_unity_cameras(session)
+    elif pose_source == "calibration":
+        cameras = load_calibration(Path(config["calibrationSummary"]))
+    else:
+        cameras = estimate_colmap_cameras(session, canonical.index, output / "colmap-reconstruction")
     missing = set(session.camera_ids) - cameras.keys()
     if missing:
         raise ValueError(f"Calibration is missing dataset cameras: {sorted(missing)}")
     cameras = {camera_id: cameras[camera_id] for camera_id in session.camera_ids}
     # Export reads raw images and undistorts them once while writing COLMAP.
     dataset = {"status": "complete", "cameraIds": list(session.camera_ids), "frameCount": len(session.frames),
-               "coordinateFrame": "colmap" if pose_source == "colmap" else "calibration",
+               "coordinateFrame": "unity-world-y-down" if pose_source == "unity" else pose_source,
                "sourceFrameCount": len(source.frames), "excludedFrameIndices": [],
                "excludedCameraIds": sorted(set(source.camera_ids) - set(session.camera_ids)),
                "frames": [{"frameIndex": frame.index, "timestampNs": frame.timestamp_ns,

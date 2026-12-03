@@ -135,7 +135,7 @@ video preview.
 
 ### First dashboard configuration
 
-For a portable rig without USB cables, select **System Config > General > Phone
+For a portable rig without USB cables, select **System Settings > General > Phone
 Connection > Wireless (no USB)**. The default **USB + Wi-Fi** retains the existing
 USB transfer and recovery workflow.
 
@@ -204,7 +204,7 @@ For phones without USB, follow the pairing steps below.
 1. On each capture phone, enable Android **Wireless debugging** and pair it with
    this PC using `adb pair PHONE_IP:PAIRING_PORT`, entering the phone's pairing
    code when prompted. The pairing port differs from the debugging connection port.
-2. Select **System Config > General > Wi-Fi Wake / Restart > On** and set the
+2. Select **System Settings > General > Wi-Fi Wake / Restart > On** and set the
    ADB executable if it is not on PATH. Keep each phone's **hardware serial** in
    Devices; do not replace it with an IP/port or an mDNS name.
 3. Set **PC IP Address** to this PC's address on the phone network and save.
@@ -216,8 +216,16 @@ Wireless debugging must remain enabled and the PC must be paired. If mDNS is
 blocked, connect first with `adb connect PHONE_IP:DEBUGGING_PORT` using the
 address shown on the phone's main Wireless debugging screen. A phone that has
 disabled debugging cannot be reached by this control. A secure lock screen may
-still require manual unlocking. The separate participant preview phone's wake
+still require manual unlocking. The assigned participant preview phone's wake
 button still requires USB; open that app manually in Wireless mode.
+
+In **Rig preview monitor**, choose a **Participant Device** from the Devices list,
+then click **Open Participant Window**. The selected device is **Preview only**:
+it stays out of synchronization, captures, ChArUco sessions and AprilTag pose
+calibration. The assignment is saved by device ID, so IP changes do not change
+its role. Choose **None** to make every device available for capture again;
+manual camera selections are preserved. Finish any active workflow or ChArUco
+session before changing the assignment.
 
 Wi-Fi ADB is optional control only: original images still transfer over HTTP,
 and captures without wake do not require ADB. Enabling the option also attempts
@@ -233,7 +241,7 @@ different subnet. For a portable rig, using the same dedicated router and DHCP
 reservations keeps local addresses consistent between locations. Otherwise,
 refresh phone addresses with **WAKE + RESTART** and update **PC IP Address**.
 
-Start the dashboard, open **System Config**, and verify:
+Start the dashboard, open **System Settings** in the top navigation, and verify:
 
 - **PC IP Address**: the PC address on the same LAN as the phones.
 - **CameraScope Root**: the local CameraScope repository directory.
@@ -250,6 +258,10 @@ Start the dashboard, open **System Config**, and verify:
 Save the configuration before starting the preview gateway or a capture.
 
 ## Dashboard
+
+On Windows, run `.\scripts\start-dashboard.ps1 -InstallShortcut` once from the project folder. Double-click **Synced Splat Control** on the desktop to start the server in the background and open the dashboard in your default browser. Opening the shortcut again reuses the running server. Closing the browser leaves the server running.
+
+To run the server in a terminal:
 
 ```powershell
 npm start
@@ -376,6 +388,17 @@ node --test test/pose-calibration.test.js test/calibration-ui.test.js
 
 ## Reconstruction and review
 
+### Unity laboratory simulator
+
+1. In **Devices → Calibration → Unity rig**, choose a solved profile and click **Publish to Unity**. The web app saves a snapshot in the current output folder.
+2. Open the simulator's **Studio** scene. In **Tools → Rig Simulator → Physical Rig**, select **CalibratedRig** and click **Load published calibration**. Save the scene. The editor connects to the local rig web app at port 4173 by default.
+3. To align the rig, load two original, full-resolution photos from different calibrated cameras in **Physical Rig**. Choose **Mark A/B/C/D** for any visible corner and click its position. Mark at least two corners per photo and at least three distinct corners in total, matching the scene's **Corner-A/B/C/D** markers on the horizontal floor. Any pairing is supported, for example **A–D / A–B**, **B–C / C–D**, or **A–B / C–D**. Click **Calculate alignment from both photos**, check the fitted overlays and error for each photo, then **Apply selected alignment**. If multiple solutions remain, add another visible corner or compare their camera placements in Scene view. The editor preserves photo selections and marks across reloads, uses each camera's calibrated distortion and keeps the rig's metric scale fixed. Save after checking the result; **Edit → Undo** reverses the alignment.
+4. In Play mode open **Tools → Rig Simulator → Capture** and click **Start capture**. In the web app open **System Settings → General**, select **Workspace → Unity simulator** and save. **Frame Review** opens with the simulator's completed takes. Choose a take to see its PNGs by camera and simulation timestamp. **Refresh** discovers takes finished while the view was open.
+5. New takes default to **Unity rendered cameras**, using the recorded perspective projection and pose at the chosen render resolution. Historical takes with only field of view default to **COLMAP**. Choose one frame for 3DGS or a fixed-camera sequence for 4DGS. Training uses the usual Splat Gen controls.
+6. To reconstruct with a saved calibration, open **Splat Gen → Camera source → Calibration profile**. Choose the **Unity ChArUco** solve for your rig or the **Unity rig** extrinsics file used to build the cameras. The latter uses the simulator's shared `Assets/CalibrationFiles/intrinsics.json` and pinhole rendering. After **Tools → Rig Simulator → Multicamera ChArUco → Solve and save calibration**, click **Refresh** in Splat Gen to discover the new solve. Select at least three cameras covered by the profile and use the same framing as the calibration.
+
+The Unity workspace is the simulator's `universal-reconstruction-simulator/captures` folder. Set `SPLAT_UNITY_CAPTURES` before starting the server if that folder lives elsewhere. The dashboard indexes completed `frames.json` files under `frames/`. Frame Review and Splat Gen read the original PNGs. Official reconstructions are saved under `dynamic4d/` in this workspace. Select **Workspace → Physical rig** and save to return to the previous rig folder. The calibration published for Unity comes from that physical rig folder in either workspace.
+
 For DA3 results, **Splat Review** loads each generated `gs_ply/0000.ply` directly as a Gaussian scene. The renderer uses the stored Gaussian position, scale, rotation, opacity, and color rather than the `scene.glb` point-cloud preview.
 
 For fast demos, the independent **DA3 Pseudo-4D** tab exposes a calibrated per-frame generator that writes only Gaussian PLY output and compact pose metadata. It does not create GLB, depth images, or videos. Its review mode keeps the free-view camera persistent, applies conservative canonical drift stabilization, prefetches upcoming PLYs, and cross-fades frame changes. It is intentionally separate from—and does not alter—the official **Splat Gen** HUST 4DGaussians/HexPlane workflow. See [docs/multi-phone-splat-workflow.md](multi-phone-splat-workflow.md#pseudo-4d-da3-demo).
@@ -388,11 +411,13 @@ For fast demos, the independent **DA3 Pseudo-4D** tab exposes a calibrated per-f
 
 **Train** performs preparation, COLMAP export and official training in sequence. 3DGS uses the selected cameras available in the chosen timestamp; 4DGS uses the selected cameras and preserves all timestamps without filtering them by synchronization spread. Camera selection applies before COLMAP estimation or calibration conversion and before training. At least three selected views must remain per timestamp, with one timestamp containing every included camera. A failed geometry check stops training and appears in the process log. Results are available in **Splat review**. Saved calibration profiles are discovered directly from their solved camera files, including legacy camera-frame summaries and mapped AprilTag profiles. Relative paths and paths from a relocated project are resolved when the run is prepared; the original profile is preserved. A calibration currently being solved or invalidated by the staged pipeline stays unavailable.
 
-Set the repository and Python paths for each trainer in **System Config**. 3DGS uses [graphdeco-inria/gaussian-splatting](https://github.com/graphdeco-inria/gaussian-splatting); set its path to the external clone above (the fallback is `third_party/gaussian-splatting`), with Python at `.venv-3dgs/Scripts/python.exe` in this project. Install its upstream CUDA dependencies in that environment. 4DGS uses [hustvl/4DGaussians](https://github.com/hustvl/4DGaussians) and its existing dedicated environment. Missing repositories or runtimes produce an actionable error before reconstruction starts. Training defaults are 30,000 iterations for 3DGS and 15,000 fine iterations for 4DGS. Older API requests and pipeline configurations that omit `downscale` retain 4× image reduction.
+Set the repository and Python paths for each trainer in **System Settings**. 3DGS uses [graphdeco-inria/gaussian-splatting](https://github.com/graphdeco-inria/gaussian-splatting); set its path to the external clone above (the fallback is `third_party/gaussian-splatting`), with Python at `.venv-3dgs/Scripts/python.exe` in this project. Install its upstream CUDA dependencies in that environment. 4DGS uses [hustvl/4DGaussians](https://github.com/hustvl/4DGaussians) and its existing dedicated environment. Missing repositories or runtimes produce an actionable error before reconstruction starts. Training defaults are 30,000 iterations for 3DGS and 15,000 fine iterations for 4DGS. Older API requests and pipeline configurations that omit `downscale` retain 4× image reduction.
 
 If COLMAP leaves cameras unregistered, Splat Gen automatically retries the same timestamp with affine DSP-SIFT, guided matching and two-view tracks. The retry uses a separate database so old matches cannot bypass the stronger extraction. Every included camera must belong to one reconstruction before training starts; selected views and timestamps are preserved. `colmap-reconstruction/registration-report.json` records both attempts and any missing cameras.
 
 For COLMAP runs, the filtered full-resolution reconstruction supplies the initial point cloud, with the same geometry quality checks as calibrated triangulation. Training images are still reduced and rectified; the cloud stays in the original camera coordinate frame. This avoids losing valid matches by reconstructing again from the smaller training images.
+
+Geometry checks also require visible initial points beyond the Gaussian rasterizer's near plane in every camera. A collapsed COLMAP model can have low reprojection error and still fail this check. For older Unity captures without recorded projection matrices, select the matching **Calibration Profile**. After 3DGS training, the app checks the PLY, opacity and final image evaluation; an empty, non-finite, nearly transparent or severely inaccurate result is rejected instead of marked complete. Details are saved in `training-quality.json`. Splat review opens accepted 3DGS results from a training camera, with automatic framing as a fallback for older outputs.
 
 Calibration-profile runs keep the calibrated poses fixed. If reduced images yield fewer than 500 valid initial points, preparation automatically retries the same selected cameras at source resolution. It maps the rectified observations into the training camera matrices, including their principal points, and repeats every geometry check at training resolution. Neither the poses nor the quality thresholds are relaxed. The original attempt and full-resolution retry are recorded under `official-4dgs/initialization-training-resolution-report.json` and `official-4dgs/initialization-full-resolution/`; the final dataset report records the accepted point count and pixel mapping.
 
@@ -402,9 +427,7 @@ DA3's separate **Pseudo-4D Gen** panel retains its input session, frame scope, c
 
 ## Capture controls and color
 
-The **MIDI Control** settings tab uses the browser Web MIDI API with no native dependency. Connect an APC40MKII or another MIDI controller, select **MIDI Learn** for an action, and press the desired hardware control. Navigation and ChArUco session commands are stored in browser local storage.
-
-The Color Processing config tab reads and compares the requested CameraScope state across selected phones. It supports manual white balance gains, color correction matrices, tonemapping, and Camera2 post-processing modes. Saved color settings are reapplied before each synchronized capture.
+Open **Capture Settings > Color Processing** in the sidebar. The dialog reads and compares the requested CameraScope state across selected phones. It supports manual white balance gains, color correction matrices, tonemapping, and Camera2 post-processing modes. Saved color settings are reapplied before each synchronized capture.
 
 Automatic color synchronization can sample one enabled leader until AWB converges and locks, then apply and verify its manual snapshot across every selected follower. Re-run the snapshot when lighting changes.
 

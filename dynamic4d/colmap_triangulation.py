@@ -9,6 +9,11 @@ from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 
+# The official Gaussian rasterizer rejects view-space z <= 0.2, even when
+# the camera's projection matrix uses a smaller near plane.
+RASTERIZER_NEAR_PLANE = 0.2
+
+
 def _percentile(values: list[float], percentile: float) -> float | None:
     return float(np.percentile(values, percentile)) if values else None
 
@@ -112,6 +117,14 @@ def _quality_assessment(
         {"id": "camera-coverage", "label": "Points in weakest camera", "value": weakest_camera, "threshold": minimum_camera_points,
          "status": "pass" if weakest_camera >= minimum_camera_points else "fail", "unit": "points"},
     ]
+    if "rasterizerNearPlane" in metrics:
+        renderable = min((camera["renderablePointCount"] for camera in metrics["perCamera"]), default=0)
+        checks.append({
+            "id": "renderable-camera-coverage", "label": "Points beyond the rasterizer near plane in weakest camera",
+            "value": renderable, "threshold": minimum_camera_points,
+            "status": "pass" if renderable >= minimum_camera_points else "fail", "unit": "points",
+            "nearPlane": metrics["rasterizerNearPlane"],
+        })
     status = "rejected" if any(check["status"] == "fail" for check in checks) else "warning" if any(check["status"] == "warn" for check in checks) else "ready"
     return {
         "status": status,
@@ -143,6 +156,7 @@ def _reconstruction_metrics(
         per_camera[image_id] = {
             "cameraId": int(image.camera_id), "imageId": int(image_id), "imageName": image.name,
             "width": int(camera.width), "height": int(camera.height), "errors": [], "behind": 0, "cells": set(), "pointCount": 0,
+            "depths": [], "renderablePointCount": 0,
         }
     for point_id in point_ids:
         point = reconstruction.point3D(point_id)
@@ -168,6 +182,9 @@ def _reconstruction_metrics(
             errors.append(error)
             row["errors"].append(error)
             row["pointCount"] += 1
+            row["depths"].append(float(camera_xyz[2]))
+            if camera_xyz[2] > RASTERIZER_NEAR_PLANE:
+                row["renderablePointCount"] += 1
             col = min(7, max(0, int(observed[0] / max(1, camera.width) * 8)))
             grid_row = min(5, max(0, int(observed[1] / max(1, camera.height) * 6)))
             row["cells"].add((col, grid_row))
@@ -197,8 +214,10 @@ def _reconstruction_metrics(
     for row in per_camera.values():
         values = row.pop("errors")
         cells = row.pop("cells")
+        depths = row.pop("depths")
         camera_observations = len(values) + row["behind"]
         cameras.append({**row, "reprojectionErrorPx": error_summary(values),
+                        "medianDepth": _percentile(depths, 50),
                         "cheiralityFailureRatio": row["behind"] / camera_observations if camera_observations else 0.0,
                         "imageGridCoverageRatio": len(cells) / 48.0})
     pairs = []
@@ -229,6 +248,7 @@ def _reconstruction_metrics(
     minimum_degree = min((len(neighbors) for neighbors in adjacency.values()), default=0)
     metrics = {
         "pointCount": len(point_ids), "observationCount": observations,
+        "rasterizerNearPlane": RASTERIZER_NEAR_PLANE,
         "reprojectionErrorPx": error_summary(errors),
         "meanTrackLength": float(np.mean([len(reconstruction.point3D(point_id).track.elements) for point_id in point_ids])) if point_ids else 0.0,
         "cheiralityFailureCount": behind, "cheiralityFailureRatio": behind / observations if observations else 0.0,

@@ -4,6 +4,7 @@ const wakeButton = document.querySelector('#wakePhoneBtn');
 let videoUrl = '';
 let lastCaptureState = null;
 let audioContext = null;
+let waking = false;
 const IMAGE_SETTINGS_KEY = 'participant-preview-image-v1';
 const imageControls = {
   brightness: document.querySelector('#previewBrightness'),
@@ -85,10 +86,13 @@ async function refresh() {
     const response = await fetch('/api/participant-preview', { cache:'no-store' });
     if (!response.ok) throw new Error('Preview unavailable');
     const data = await response.json();
-    if (data.webrtcUrl && videoUrl !== data.webrtcUrl) {
-      videoUrl = data.webrtcUrl;
-      video.src = videoUrl;
+    const nextUrl = data.enabled ? data.webrtcUrl || '' : '';
+    if (videoUrl !== nextUrl) {
+      videoUrl = nextUrl;
+      if (videoUrl) video.src = videoUrl;
+      else video.removeAttribute('src');
     }
+    wakeButton.disabled = waking || !data.enabled || !data.canWake;
     const captureState = data.capture?.state || 'ready';
     if (lastCaptureState && lastCaptureState !== 'capturing' && captureState === 'capturing') playCaptureStartSound();
     if (lastCaptureState === 'capturing' && captureState !== 'capturing') playCaptureEndSound();
@@ -96,7 +100,8 @@ async function refresh() {
     document.body.className = captureState;
     document.querySelector('#captureLabel').textContent = data.capture?.label || 'READY';
     document.querySelector('#captureDetail').textContent = data.capture?.detail || '';
-    streamState.textContent = data.ready ? `LIVE PREVIEW - ${data.ip}` : `WAITING FOR VIDEO - ${data.ip}`;
+    streamState.textContent = !data.enabled ? 'NO PREVIEW DEVICE SELECTED'
+      : data.ready ? `LIVE PREVIEW - ${data.phoneId} / ${data.ip}` : `WAITING FOR VIDEO - ${data.phoneId} / ${data.ip || 'NO IP'}`;
   } catch {
     streamState.textContent = 'CONTROL CONNECTION LOST';
   }
@@ -104,6 +109,7 @@ async function refresh() {
 
 async function wakePhone() {
   enableAudio();
+  waking = true;
   wakeButton.disabled = true;
   wakeButton.textContent = 'WAKING...';
   streamState.textContent = 'WAKING PREVIEW PHONE';
@@ -112,7 +118,7 @@ async function wakePhone() {
     if (!response.ok) throw new Error((await response.json()).error || 'Unable to wake phone');
     streamState.textContent = 'PHONE AWAKE - WAITING FOR VIDEO';
   } catch (error) { streamState.textContent = error.message.toUpperCase(); }
-  finally { wakeButton.disabled = false; wakeButton.textContent = 'WAKE PHONE'; }
+  finally { waking = false; wakeButton.textContent = 'WAKE PHONE'; refresh(); }
 }
 
 setInterval(refresh, 300);

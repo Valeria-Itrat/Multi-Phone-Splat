@@ -26,6 +26,7 @@ function playbackHarness() {
   let data;
   const context = vm.createContext({
     $: element, api: async () => data, playing: true, playbackTimer: 0,
+    embeddedSplatViewRequest: 0,
     clearTimeout() {}, viewer: { setDensity() {} }, playbackTime: () => '00:00.000',
     showPlaybackFrame: async index => legacyLoads.push(index)
   });
@@ -39,9 +40,10 @@ function playbackHarness() {
 test('official 3DGS opens its Gaussian PLY in SuperSplat with an explicit PLY filename', async () => {
   const harness = playbackHarness();
   const serverContext = vm.createContext({
+    path, trainingPreviewCamera: require('../lib/splat-generation').trainingPreviewCamera,
     playbackSessions: () => ({ sessions: [{ session: '3dgs:run-123' }] }),
-    dynamic4dRun: runId => ({ runId, createdAt: '2026-09-28', report3dgsPath: 'report.json' }),
-    readJsonFile: () => ({ frameIndex: 0 })
+    dynamic4dRun: runId => ({ runId, createdAt: '2026-09-28', directory: 'run-123', has3dgs: true, report3dgsPath: 'report.json' }),
+    readJsonFile: file => file === 'report.json' ? { frameIndex: 0 } : null
   });
   vm.runInContext(server.slice(server.indexOf('function playbackFrames('), server.indexOf('function isWithin(')), serverContext);
   const playback = serverContext.playbackFrames('3dgs:run-123');

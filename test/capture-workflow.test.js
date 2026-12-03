@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { isWireless } = require('../lib/camerascope-wireless');
+const { participantPhone, normalizeParticipantPreview } = require('../lib/participant-preview');
 
 const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
 const workflow = server.slice(server.indexOf('function runWorkflow('), server.indexOf('\nfunction dynamic4dRoot('));
@@ -41,7 +42,7 @@ test('server restart preserves discovered IPs, excluded cameras and the saved al
     id, enabled: true, ip: `inventory-${id}`
   })) };
   const context = vm.createContext({
-    CONFIG: 'test-config.json', DEFAULTS: defaults, DEFAULT_COLOR_PROCESSING: {}, DEFAULT_CHARUCO: {},
+    CONFIG: 'test-config.json', DEFAULTS: defaults, DEFAULT_COLOR_PROCESSING: {}, DEFAULT_CHARUCO: {}, normalizeParticipantPreview,
     fs: { readFileSync: () => JSON.stringify(saved) },
     mergeColorProcessing: () => ({}), validateCharucoConfig: value => value
   });
@@ -54,7 +55,7 @@ test('server restart preserves discovered IPs, excluded cameras and the saved al
 test('wireless restart keeps the phone IP entered for a portable network', () => {
   const context = vm.createContext({
     CONFIG: 'test-config.json', DEFAULTS: { phones: [{ id: 'cam-1', ip: 'lab-ip', serial: 'S1' }] },
-    DEFAULT_COLOR_PROCESSING: {}, DEFAULT_CHARUCO: {},
+    DEFAULT_COLOR_PROCESSING: {}, DEFAULT_CHARUCO: {}, normalizeParticipantPreview,
     fs: { readFileSync: () => JSON.stringify({ connectionMode: 'wireless',
       phones: [{ id: 'cam-1', ip: 'portable-ip', enabled: true }] }) },
     mergeColorProcessing: () => ({}), validateCharucoConfig: value => value
@@ -84,9 +85,11 @@ for (const enabled of [true, false]) {
     let closed = false;
     const context = vm.createContext({
       Buffer,
-      config: { pcIp: '192.168.50.191', participantPreview: { ip: '192.168.50.112', enabled } },
+      config: { pcIp: '192.168.50.191', phones: [{ id:'cam-1', ip:'192.168.50.101' }, { id:'cam-2', ip:'192.168.50.112' }],
+        participantPreview: { phoneId:enabled ? 'cam-2' : null } },
+      participantPhone,
       DEFAULTS: {},
-      PARTICIPANT_PREVIEW_ROUTE: { videoPort: 5098, metadataPort: 6098 },
+      routeFor: index => ({ name:`cam-${index + 1}`, videoPort:5004 + index * 2, metadataPort:6004 + index * 2 }),
       captureService: {
         running: false,
         run(mode, overrides) { captures.push({ mode, overrides }); return new Promise(() => {}); }
@@ -108,7 +111,7 @@ for (const enabled of [true, false]) {
     if (enabled) {
       assert.deepEqual(sent[0], {
         host: '192.168.50.112', port: 5010,
-        payload: { cmd: 'setUdp', host: '192.168.50.191', videoPort: 5098, metadataPort: 6098, streamEnabled: true }
+        payload: { cmd: 'setUdp', host: '192.168.50.191', videoPort: 5006, metadataPort: 6006, streamEnabled: true }
       });
       timers.forEach(callback => callback());
       assert.equal(closed, true);

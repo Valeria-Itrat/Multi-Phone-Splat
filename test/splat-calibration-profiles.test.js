@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { listSplatCalibrationProfiles } = require('../lib/splat-calibration-profiles');
+const { listUnityCalibrationProfiles, writeGenerationCalibration } = require('../lib/unity-calibration-profiles');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'splat-profile-'));
@@ -67,4 +68,46 @@ test('mapped AprilTag profiles remain supported with the matching pose conventio
   extrinsics.poseConvention = 'cameraFromReferenceTag';
   write(path.join(output, 'extrinsics-camera-frame.json'), extrinsics);
   assert.equal(listSplatCalibrationProfiles(root).length, 1);
+});
+
+test('Unity lists completed ChArUco solves and rig presets, and snapshots their camera models for training', t => {
+  const { root, write } = fixture(t);
+  const captures = path.join(root, 'captures');
+  const charuco = path.join(captures, 'charuco-calibration/session-example');
+  const solve = path.join(charuco, 'solve-example');
+  const assets = path.join(root, 'Assets/CalibrationFiles');
+  const intrinsics = { cameras: {} };
+  const poses = { referenceCamera: 'cam-2', cameras: {} };
+  const rotation = [[0, -1, 0], [1, 0, 0], [0, 0, 1]];
+  for (let n = 1; n <= 3; n++) {
+    intrinsics.cameras['cam-' + n] = { solved: true, imageSize: [320, 240],
+      cameraMatrix: [[250, 0, 162], [0, 251, 118], [0, 0, 1]], distortionCoefficients: [0.02, 0, 0, 0, 0] };
+    poses.cameras['cam-' + n] = { solved: true, rotation3x3: n === 2 ? [[1,0,0],[0,1,0],[0,0,1]] : rotation,
+      translationM: [0, (n - 2) * 0.5, 0] };
+  }
+  for (const dir of [solve, path.join(charuco, '.solve-stage'), path.join(charuco, 'solve-partial')]) {
+    write(path.join(dir, 'intrinsics.json'), intrinsics);
+    write(path.join(dir, 'extrinsics.json'), poses);
+    if (!dir.endsWith('partial')) write(path.join(dir, 'report.json'), { referenceCamera: 'cam-2' });
+  }
+  write(path.join(assets, 'intrinsics.json'), intrinsics);
+  write(path.join(assets, 'extrinsics-rig.json'), { ...poses, coordinateFrame: 'camera:cam-2', poseConvention: 'cameraFromReferenceCamera' });
+  const profiles = listUnityCalibrationProfiles(captures);
+  assert.deepEqual(profiles.map(p => p.id), ['unity/charuco/session-example/solve-example', 'unity/rig/extrinsics-rig.json']);
+  for (const p of profiles) {
+    assert.deepEqual(p.cameraIds, ['cam-1', 'cam-2', 'cam-3']);
+    const run = fs.mkdtempSync(path.join(root, 'run-'));
+    const summary = JSON.parse(fs.readFileSync(writeGenerationCalibration(p, run)));
+    assert.equal(summary.coordinateFrame, 'camera:cam-2');
+    const savedK = JSON.parse(fs.readFileSync(path.join(run, summary.outputs.intrinsics))).cameras['cam-3'];
+    assert.deepEqual(savedK.cameraMatrix, intrinsics.cameras['cam-3'].cameraMatrix);
+    assert.equal(savedK.distortionCoefficients[0], p === profiles[0] ? 0.02 : 0);
+    const savedPoses = JSON.parse(fs.readFileSync(path.join(run, summary.outputs.extrinsics)));
+    assert.equal(savedPoses.poseConvention, 'cameraFromReferenceCamera');
+    assert.deepEqual(savedPoses.cameras['cam-3'].matrix4x4, [[0,-1,0,0],[1,0,0,0.5],[0,0,1,0],[0,0,0,1]]);
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(assets, 'intrinsics.json'))), intrinsics);
+  poses.cameras['cam-3'].solved = false;
+  write(path.join(solve, 'extrinsics.json'), poses);
+  assert.deepEqual(listUnityCalibrationProfiles(captures).map(p => p.id), ['unity/rig/extrinsics-rig.json']);
 });

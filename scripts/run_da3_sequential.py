@@ -26,11 +26,13 @@ def prepare_calibrated_inputs(image_dir: Path, summary_path: Path, output_dir: P
     import numpy as np
 
     summary = load_json(summary_path)
-    intrinsics_path = Path(summary["outputs"]["intrinsics"])
-    extrinsics_path = Path(summary["outputs"]["extrinsics"])
+    intrinsics_path = summary_path.parent / summary["outputs"]["intrinsics"]
+    extrinsics_path = summary_path.parent / summary["outputs"]["extrinsics"]
     intrinsics = load_json(intrinsics_path)["cameras"]
     extrinsics_document = load_json(extrinsics_path)
-    coordinate_frame = str(extrinsics_document.get("coordinateFrame", ""))
+    coordinate_frame = str(extrinsics_document.get("coordinateFrame") or summary.get("coordinateFrame", ""))
+    if summary.get("coordinateFrame") and coordinate_frame != summary["coordinateFrame"]:
+        raise ValueError("Calibration summary and extrinsics use different coordinate frames")
     expected_convention = (
         "cameraFromReferenceTag"
         if coordinate_frame.startswith("apriltag:")
@@ -238,7 +240,7 @@ def main() -> int:
         frames = [(Path(args.image_dir).resolve(), Path(args.output_dir).resolve())]
     else:
         image_root, output_root = Path(args.image_root).resolve(), Path(args.output_root).resolve()
-        frame_dirs = sorted(path for path in image_root.glob("frame-*") if path.is_dir())
+        frame_dirs = sorted(path for path in image_root.iterdir() if path.name.startswith(("frame-", "frame_")) and path.is_dir())
         if args.frame_folder:
             frame_dirs = [path for path in frame_dirs if path.name == args.frame_folder]
         if not frame_dirs:

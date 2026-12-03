@@ -18,6 +18,10 @@
 }
 
 .participant-preview-launcher { padding-bottom: 11px; }
+.participant-preview-device { display: grid; gap: 6px; margin: 10px 11px 0; color: var(--muted); font: 9px Consolas, monospace; }
+.participant-preview-device select { width: 100%; min-width: 0; min-height: 34px; padding: 6px; border: 1px solid var(--line); border-radius: 3px; background: var(--surface); color: var(--text); font: 10px Consolas, monospace; }
+.cam.preview-only { border-color: var(--rice-medium); }
+.cam.preview-only .cam-bottom span:last-child { color: var(--rice-light); }
 .participant-preview-launcher p { margin: 10px 11px; color: #9ca8b3; font: 9px/1.5 Consolas, "SFMono-Regular", monospace; }
 .participant-preview-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 0 11px; }
 .participant-preview-actions button { min-height: 38px; padding: 5px 8px; border: 1px solid #2b88c9; border-radius: 3px; background: #17649d; color: #fff; font: 8px/1.25 Consolas, "SFMono-Regular", monospace; letter-spacing: .5px; cursor: pointer; }
@@ -97,14 +101,15 @@
 
 .config-button {
   flex: 0 0 auto;
-  height: 28px;
-  padding: 0 8px;
+  min-height: 32px;
+  padding: 0 10px;
   border: 1px solid #5c6b79;
   border-radius: 3px;
   background: #333b44;
   color: #dbe5ed;
-  font: 8px Consolas, "SFMono-Regular", monospace;
+  font: 11px Consolas, "SFMono-Regular", monospace;
 }
+.config-button:hover { border-color: var(--rice-medium); }
 
 .field-grid {
   display: grid;
@@ -126,6 +131,7 @@ dialog label {
 
 .field-grid input,
 .field-grid select,
+.settings-field-grid select,
 dialog input {
   width: 100%;
   height: 31px;
@@ -499,23 +505,22 @@ dialog input { height: 38px; font-size: 11px; }
 .phone-row input { margin-top: 0; }
 .phone-enabled { display: grid; place-items: center; }
 .phone-enabled input { width: 16px; height: 16px; accent-color: var(--green); }
-#saveSettings { width: 100%; margin-top: 20px; }
-
-#settings {
+.settings-dialog {
   width: min(1180px, 94vw);
   height: min(900px, 90vh);
   max-width: 94vw;
 }
 
-#settings form {
+.settings-dialog form {
   height: 100%;
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   padding: 0;
 }
 
-#settings .modal-head { min-height: 76px; align-items: center; margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--line); }
-.settings-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); min-height: 48px; border-bottom: 1px solid var(--line); background: #1a1e23; }
+#colorSettings form { grid-template-rows: auto minmax(0, 1fr) auto; }
+.settings-dialog .modal-head { min-height: 76px; align-items: center; margin: 0; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.settings-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-height: 48px; border-bottom: 1px solid var(--line); background: #1a1e23; }
 .settings-tabs button { border: 0; border-right: 1px solid var(--line); background: transparent; color: #8795a1; font: 10px Consolas, "SFMono-Regular", monospace; letter-spacing: .7px; }
 .settings-tabs button:last-child { border-right: 0; }
 .settings-tabs button.active { background: #26364a; color: #dff2ff; box-shadow: inset 0 -3px 0 var(--rice-medium); }
@@ -525,55 +530,15 @@ dialog input { height: 38px; font-size: 11px; }
 .settings-section-head span, .color-fleet-head span, .auto-color-heading span { color: var(--rice-light); font: 8px Consolas, "SFMono-Regular", monospace; letter-spacing: 1.1px; }
 .settings-section-head h3, .color-fleet-head h3, .auto-color-heading h3 { margin: 4px 0 0; color: #f0f3f5; font-size: 16px; font-weight: 560; }
 .settings-section-head small { max-width: 52%; color: var(--quiet); font: 9px/1.35 Consolas, "SFMono-Regular", monospace; text-align: right; }
-.settings-field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-top: 16px; }
+.settings-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 16px; }
 .settings-field-grid .wide { grid-column: 1 / -1; }
-.settings-field-grid label { margin: 0; }
+.settings-field-grid label { margin: 0; font-size: 11px; }
+.settings-field-grid :is(select, input) { height: 44px; margin-top: 6px; padding-inline: 10px; font-size: 14px; }
+.settings-field-grid :disabled { color: #a8b0ba; border-color: var(--line); }
 
-.midi-control-head {
-  min-height: 64px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  border-bottom: 1px solid var(--line);
+@media (max-width: 820px) {
+  .settings-field-grid { grid-template-columns: minmax(0, 1fr); }
 }
-
-.midi-control-head span { color: var(--rice-light); font: 8px Consolas, "SFMono-Regular", monospace; letter-spacing: 1.1px; }
-.midi-control-head h3 { margin: 5px 0 0; font-size: 18px; font-weight: 560; }
-.midi-control-head b { color: var(--quiet); font: 10px Consolas, "SFMono-Regular", monospace; }
-.midi-control-head b.connected { color: var(--green); }
-
-.midi-connect-row {
-  display: grid;
-  grid-template-columns: minmax(260px, 1fr) auto auto;
-  align-items: end;
-  gap: 12px;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.midi-connect-row label { margin: 0; color: var(--quiet); font: 8px Consolas, "SFMono-Regular", monospace; }
-.midi-connect-row select { width: 100%; height: 38px; margin-top: 7px; border: 1px solid #536170; border-radius: 3px; background: #171b20; color: var(--text); padding: 0 10px; }
-.midi-connect-row button { min-height: 38px; padding: 0 14px; border: 1px solid #596876; border-radius: 3px; background: #303942; color: #e4edf4; font: 9px Consolas, "SFMono-Regular", monospace; }
-.midi-connect-row .primary-action { grid-column: auto; height: 38px; }
-
-.midi-mapping-head,
-.midi-mapping-row {
-  display: grid;
-  grid-template-columns: minmax(210px, 1fr) minmax(210px, 1fr) 160px;
-  align-items: center;
-  gap: 14px;
-  padding: 0 12px;
-}
-
-.midi-mapping-head { min-height: 36px; color: var(--quiet); font: 8px Consolas, "SFMono-Regular", monospace; }
-.midi-mapping-row { min-height: 47px; border-top: 1px solid #343c45; }
-.midi-mapping-row.learning { background: #26364a; box-shadow: inset 3px 0 0 var(--rice-medium); }
-.midi-mapping-row strong { font-size: 11px; font-weight: 550; }
-.midi-mapping-row code { color: var(--rice-light); font: 10px Consolas, "SFMono-Regular", monospace; }
-.midi-mapping-row button { min-height: 30px; border: 1px solid #536170; border-radius: 3px; background: #303942; color: #dfeaf2; font: 8px Consolas, "SFMono-Regular", monospace; }
-.midi-mapping-row.learning button { border-color: var(--rice-medium); color: #dff4ff; }
-.midi-event-monitor { min-height: 42px; display: flex; align-items: center; margin-top: 12px; padding: 0 12px; border: 1px solid var(--line); background: #171b20; color: var(--quiet); font: 9px Consolas, "SFMono-Regular", monospace; }
 
 .color-fleet-head { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
 .color-fleet-head p { margin: 6px 0 0; color: var(--quiet); font: 9px Consolas, "SFMono-Regular", monospace; }
@@ -622,7 +587,14 @@ dialog input { height: 38px; font-size: 11px; }
 .color-actions .primary-action { grid-column: auto; height: 42px; }
 .settings-footer { min-height: 66px; display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 10px 20px; border-top: 1px solid var(--line); background: #1a1e23; }
 .settings-footer > span { color: var(--quiet); font: 9px Consolas, "SFMono-Regular", monospace; }
-#settings .settings-footer #saveSettings { width: auto; min-width: 230px; margin: 0; }
+.settings-footer .primary-action { margin-inline-start: auto; min-width: min(230px, 48%); padding-inline: 16px; }
+
+@media (max-width: 820px) {
+  .color-fleet-head { flex-wrap: wrap; gap: 10px; }
+  .auto-color-panel, .curve-grid { grid-template-columns: minmax(0, 1fr); }
+  .auto-color-progress { grid-column: 1 / -1; }
+  .color-mode-grid, .processing-mode-grid, .gain-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 
 @media (min-width: 2800px) {
   .operator-rail { gap: 16px; padding: 18px; }
@@ -662,11 +634,13 @@ dialog input { height: 38px; font-size: 11px; }
   .review-toolbar button { height: 54px; font-size: 13px; }
   .review-position strong { font-size: 20px; }
   .sync-review-grid { gap: 18px; }
-  #settings { width: min(1680px, 92vw); height: min(1320px, 88vh); }
-  #settings .modal-head { min-height: 108px; padding: 20px 30px; }
+  .settings-dialog { width: min(1680px, 92vw); height: min(1320px, 88vh); }
+  .settings-dialog .modal-head { min-height: 108px; padding: 20px 30px; }
   .settings-tabs { min-height: 68px; }
   .settings-tabs button { font-size: 14px; }
   .settings-panel { padding: 28px 30px 36px; }
+  .settings-field-grid :is(select, input) { height: 52px; font-size: 17px; }
+  .settings-field-grid label { font-size: 14px; }
   .settings-section-head { min-height: 76px; }
   .settings-section-head h3, .color-fleet-head h3, .auto-color-heading h3 { font-size: 23px; }
   .settings-section-head span, .color-fleet-head span, .auto-color-heading span { font-size: 11px; }
@@ -727,6 +701,15 @@ dialog input { height: 38px; font-size: 11px; }
 .splat-generation-actions button { min-height: 44px; padding: 0 24px; flex-shrink: 0; }
 .splat-generation-log { margin-top: 20px; }
 .splat-generation-log > summary { cursor: pointer; padding: 12px 0; font-size: 11px; }
+.unity-rig-panel { max-width: 48rem; }
+.unity-rig-panel .panel-heading { min-height: 0; }
+.unity-rig-panel h2 { margin: 0; }
+.unity-form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
+.unity-form-row > label { flex: 1 1 18rem; min-width: 0; }
+.unity-form-row select { min-width: 0; text-overflow: ellipsis; }
+.unity-rig-panel .primary-action { height: 40px; padding-inline: 14px; font-size: 10px; }
+.unity-rig-panel [role="status"]:empty { display: none; }
+.unity-form-row button:disabled { opacity: .45; cursor: not-allowed; }
 .splat-generation-cameras { margin: 12px 20px 18px; padding: 12px; border: 1px solid var(--line); border-radius: 3px; }
 .splat-generation-cameras legend { padding: 0 6px; color: var(--muted); font: 10px Consolas, monospace; }
 .splat-camera-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 11px; }

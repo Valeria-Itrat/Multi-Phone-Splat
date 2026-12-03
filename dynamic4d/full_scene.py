@@ -93,7 +93,10 @@ def read_gaussian_ply(path: Path) -> dict[str, np.ndarray]:
         vertex_count = 0
         vertex_element = False
         while True:
-            line = stream.readline().decode("ascii").strip()
+            raw_line = stream.readline()
+            if not raw_line:
+                raise ValueError(f"Incomplete PLY header: {path}")
+            line = raw_line.decode("ascii").strip()
             if line == "format binary_little_endian 1.0":
                 continue
             if line.startswith("element "):

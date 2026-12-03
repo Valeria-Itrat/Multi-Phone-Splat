@@ -4,10 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Synced Splat Control | Rice EXP LAB</title>
-  <link rel="stylesheet" href="/styles.css?v=0.2.8">
+  <link rel="icon" href="/assets/rig-console.ico" type="image/x-icon">
+  <link rel="stylesheet" href="/styles.css?v=0.2.11">
   <link rel="stylesheet" href="/gateway.css?v=0.4">
-  <link rel="stylesheet" href="/controls.css?v=0.2.8">
-  <link rel="stylesheet" href="/viewer.css?v=0.1.2">
+  <link rel="stylesheet" href="/controls.css?v=0.2.13">
+  <link rel="stylesheet" href="/viewer.css?v=0.1.3">
 </head>
 <body>
   <header class="topbar">
@@ -31,6 +32,7 @@
     <button class="tab active" data-tab="devices"><span>01</span>DEVICES</button>
     <button class="tab" data-tab="frameReview"><span>02</span>FRAME REVIEW</button>
     <button class="tab" data-tab="splat"><span>03</span>SPLAT</button>
+    <button type="button" class="system-settings-button" id="settingsBtn" aria-haspopup="dialog" aria-controls="settings">System Settings</button>
   </nav>
 
   <div class="app-shell">
@@ -70,8 +72,20 @@
           <button class="active" data-calibration-tab="charuco">CHARUCO CAPTURE</button>
           <button data-calibration-tab="results">SOLVE CALIBRATION</button>
           <button data-calibration-tab="poses">CALIBRATE POSES</button>
+          <button data-calibration-tab="unity">UNITY RIG</button>
         </nav>
 
+        <div class="calibration-panel" data-calibration-panel="unity">
+          <section class="tool-panel unity-rig-panel">
+            <div class="panel-heading"><h2>Physical rig for Unity</h2></div>
+            <div class="calibration-form unity-form-row">
+              <label>CALIBRATION PROFILE<select id="unityProfile"></select></label>
+              <button id="publishUnityRig" class="primary-action" disabled>PUBLISH TO UNITY</button>
+            </div>
+            <p id="unityPublishStatus" class="calibration-phase" role="status"></p>
+            <p class="calibration-mode-help">In the Studio scene, open Tools → Rig Simulator → Physical Rig and load the published calibration.</p>
+          </section>
+        </div>
         <div class="calibration-panel active" data-calibration-panel="charuco">
           <div class="summary-strip charuco-summary">
             <div><span>BOARD GRID</span><strong id="charucoGrid">8 x 11</strong></div>
@@ -266,7 +280,7 @@
 
       <section id="frameReview" class="view">
         <div class="view-heading">
-          <div><span class="kicker">TRANSFERRED FRAME DATA</span><h1>Frame review</h1></div>
+          <div><span class="kicker">CAPTURE SESSION</span><h1>Frame review</h1></div>
           <div class="review-session-tools">
             <label>CAPTURE SESSION<select id="reviewSessionSelect" aria-label="Capture session"></select></label>
             <label>FRAME ORIENTATION<select id="reviewOrientation" aria-label="Frame orientation"><option value="landscape">LANDSCAPE / ORIGINAL</option><option value="portrait-cw">PORTRAIT / 90° RIGHT</option><option value="portrait-ccw">PORTRAIT / 90° LEFT</option></select></label>
@@ -276,8 +290,8 @@
         <div class="review-toolbar">
           <button id="reviewPrev">PREVIOUS</button>
           <div class="review-position"><strong id="reviewPosition">NO FRAMES</strong><span id="reviewSession">Transfer a capture to begin review</span></div>
-          <div class="review-metric"><span>GROUP LEADER NS</span><strong id="reviewLeader">-</strong></div>
-          <div class="review-metric"><span>DEVICE SPREAD</span><strong id="reviewSpread">-</strong></div>
+          <div class="review-metric"><span id="reviewTimeLabel">GROUP LEADER NS</span><strong id="reviewLeader">-</strong></div>
+          <div class="review-metric"><span id="reviewSpreadLabel">DEVICE SPREAD</span><strong id="reviewSpread">-</strong></div>
           <button id="reviewNext">NEXT</button>
         </div>
         <input class="review-scrubber" type="range" id="reviewScrubber" min="0" max="0" value="0" aria-label="Synchronized frame index">
@@ -290,12 +304,21 @@
           <span class="view-context">Generation and volumetric review</span>
         </div>
         <nav class="section-tabs splat-workflow-tabs" aria-label="Splat workflow">
-          <button class="active" data-splat-tab="splatGen">SPLAT GEN</button>
-          <button data-splat-tab="pseudo4dGen">DA3 PSEUDO-4D</button>
-          <button data-splat-tab="da3Review">DA3 REVIEW</button>
-          <button data-splat-tab="splatReview">SPLAT REVIEW</button>
-          <button data-splat-tab="atgsGen">AT-GS GENERATE</button>
-          <button data-splat-tab="atgsReview">AT-GS REVIEW</button>
+          <div class="splat-method-group" role="group" aria-labelledby="splatMethodGs">
+            <span id="splatMethodGs" class="splat-method-title">3DGS / 4DGS</span>
+            <button class="active" data-splat-tab="splatGen" aria-label="3DGS / 4DGS Generate">GENERATE</button>
+            <button data-splat-tab="splatReview" aria-label="3DGS / 4DGS Review">REVIEW</button>
+          </div>
+          <div class="splat-method-group" role="group" aria-labelledby="splatMethodDa3">
+            <span id="splatMethodDa3" class="splat-method-title">DA3</span>
+            <button data-splat-tab="pseudo4dGen" aria-label="DA3 Generate">GENERATE</button>
+            <button data-splat-tab="da3Review" aria-label="DA3 Review">REVIEW</button>
+          </div>
+          <div class="splat-method-group" role="group" aria-labelledby="splatMethodAtgs">
+            <span id="splatMethodAtgs" class="splat-method-title">AT-GS</span>
+            <button data-splat-tab="atgsGen" aria-label="AT-GS Generate">GENERATE</button>
+            <button data-splat-tab="atgsReview" aria-label="AT-GS Review">REVIEW</button>
+          </div>
         </nav>
         <div id="splatWorkflowPanels" class="workflow-panel-host"></div>
       </section>
@@ -310,20 +333,19 @@
             <div><span>PARALLEL DEMO PIPELINE</span><strong>Depth Anything 3 / independent splats per frame</strong></div>
             <b>PSEUDO-4D, NOT OFFICIAL 4DGS</b>
           </header>
-          <p>Generate the proven DA3 Gaussian PLY sequence for fast temporal review. Calibrated runs use the existing Tag 0 intrinsics and poses, while the official HexPlane workflow below remains unchanged.</p>
+          <p>Generate one DA3 splat per frame. Use a saved ChArUco calibration or an AprilTag pose profile with reused intrinsics, or let DA3 estimate the cameras.</p>
           <div class="workflow-field-grid pseudo4d-generator-grid">
             <label><span class="field-name">INPUT SESSION</span><b id="splatInputStatus"></b><select id="splatInputSession"></select></label>
             <label><span class="field-name">FRAME SCOPE</span><select id="splatFrameScope"><option value="all">ALL FRAMES</option><option value="single">SINGLE FRAME</option></select></label>
             <label><span class="field-name">FRAME</span><select id="splatInputFrame"></select></label>
-            <label><span class="field-name">POSE SOURCE</span><select id="splatPoseSource"><option value="calibrated">MY TAG 0 CALIBRATION</option><option value="estimated">DA3 ESTIMATED POSES</option></select><b id="splatCalibrationStatus"></b></label>
-            <label><span class="field-name">TAG 0 CALIBRATION</span><select id="splatCalibrationSession"></select></label>
+            <label><span class="field-name">POSE SOURCE</span><select id="splatPoseSource"><option value="calibrated">SAVED CALIBRATION</option><option value="estimated">DA3 ESTIMATED POSES</option></select><b id="splatCalibrationStatus"></b></label>
+            <label class="da3-calibration-field"><span class="field-name">CALIBRATION PROFILE</span><select id="splatCalibrationSession"></select></label>
             <fieldset class="da3-camera-picker"><legend>CAMERAS USED BY DA3</legend><div id="splatCameraChoices"></div><small id="splatCameraStatus"></small></fieldset>
           </div>
           <div hidden aria-hidden="true"><input id="useCalibratedCameras" type="checkbox" checked></div>
           <div class="compact-actions">
             <button id="refreshSplatInputs" data-tooltip="Reload transferred sessions and available DA3 frames">REFRESH INPUTS</button>
-            <button id="captureSingleSplatFrame" data-tooltip="Capture one synchronized instant without starting reconstruction">CAPTURE + TRANSFER 1 FRAME</button>
-            <button id="computePseudo4dBtn" class="primary-action" data-tooltip="Generate one independent DA3 Gaussian PLY for every selected frame">GENERATE DA3 PSEUDO-4D SPLATS</button>
+            <button id="computePseudo4dBtn" class="primary-action" data-tooltip="Generate one DA3 splat per selected frame, replacing earlier results with the selected camera geometry">GENERATE DA3 PSEUDO-4D SPLATS</button>
           </div>
         </section>
       </section>
@@ -368,7 +390,7 @@
           <section class="dynamic4d-step">
             <header class="dynamic4d-step-head"><div><span>02</span><strong>Choose camera geometry</strong></div></header>
             <div class="splat-generation-fields">
-              <label><span class="field-name">CAMERA SOURCE</span><select id="splatGeometrySource"><option value="colmap">COLMAP</option><option value="calibration">CALIBRATION PROFILE</option></select></label>
+              <label><span class="field-name">CAMERA SOURCE</span><select id="splatGeometrySource"><option value="colmap">COLMAP</option><option value="calibration">CALIBRATION PROFILE</option><option id="unityCameraOption" value="unity" disabled hidden>UNITY RENDERED CAMERAS</option></select></label>
               <label id="splatCalibrationField" hidden><span class="field-name">CALIBRATION PROFILE</span><select id="dynamic4dCalibration"></select></label>
             </div>
             <p id="splatGeometryHint" class="splat-generation-hint">COLMAP estimates the fixed camera rig from the dataset.</p>
@@ -432,7 +454,7 @@
       </section>
 
       <section class="rail-section control-panel">
-        <div class="rail-heading"><div><span>AUTO-APPLIED ON CAPTURE</span><strong>Capture settings</strong></div><button class="config-button" id="settingsBtn">SYSTEM CONFIG</button></div>
+        <div class="rail-heading"><div><span>AUTO-APPLIED ON CAPTURE</span><strong>Capture settings</strong></div><button type="button" class="config-button" id="colorSettingsBtn" aria-haspopup="dialog" aria-controls="colorSettings">COLOR PROCESSING</button></div>
         <div class="field-grid">
           <label class="wide">SESSION PREFIX<input id="sessionPrefix" value="multi-phone-splat" maxlength="64"></label>
           <label>FRAME COUNT<input id="frameCountInput" type="number" min="1" max="300" step="1" value="90" aria-describedby="frameCountHint"></label>
@@ -459,15 +481,12 @@
       <section class="rail-section action-panel">
         <div class="rail-heading"><div><span>WORKFLOW COMMANDS</span><strong>Operator actions</strong></div></div>
         <div class="action-grid">
-          <span class="action-stage-label">01 PREPARE ARRAY</span>
+          <span class="action-stage-label">PREPARE ARRAY</span>
           <button id="wakeBtn">WAKE + RESTART</button>
           <button id="syncBtn">SYNC ARRAY</button>
-          <span class="action-stage-label">02 ACQUIRE DATA</span>
+          <span class="action-stage-label">ACQUIRE DATA</span>
           <button id="captureBtn" class="primary-action"><span class="rec"></span>CAPTURE + TRANSFER</button>
           <button id="transferBtn">RETRY LAST TRANSFER</button>
-          <span class="action-stage-label">03 RECONSTRUCT</span>
-          <button id="computeBtn">COMPUTE SELECTED INPUT</button>
-          <button id="fullRunBtn">CAPTURE + TRANSFER + SPLAT</button>
           <button id="stopBtn" class="stop-action" disabled>STOP WORKFLOW</button>
         </div>
       </section>
@@ -478,7 +497,8 @@
       </section>
       <section class="rail-section participant-preview-launcher">
         <div class="rail-heading"><div><span>PARTICIPANT EXPERIENCE</span><strong>Rig preview monitor</strong></div></div>
-        <p>Live view from 192.168.50.112. This phone is excluded from capture and calibration.</p>
+        <label class="participant-preview-device"><span>PARTICIPANT DEVICE</span><select id="participantPreviewDevice" aria-describedby="participantPreviewHelp"><option value="">NONE — ALL DEVICES AVAILABLE FOR CAPTURE</option></select></label>
+        <p id="participantPreviewHelp">Select a device for preview only, or leave None to keep all devices available for capture.</p>
         <div class="participant-preview-actions"><button id="wakeParticipantPreviewBtn">WAKE PREVIEW PHONE</button><button id="openParticipantPreviewBtn">OPEN PARTICIPANT WINDOW</button></div>
       </section>
     </aside>
@@ -512,13 +532,11 @@
     </div>
   </dialog>
 
-  <dialog id="settings">
+  <dialog id="settings" class="settings-dialog" aria-labelledby="settingsTitle">
     <form method="dialog">
-      <div class="modal-head"><div><span>ARRAY CONFIGURATION</span><h2>System settings</h2></div><button value="cancel" aria-label="Close settings">X</button></div>
+      <div class="modal-head"><div><span>ARRAY CONFIGURATION</span><h2 id="settingsTitle">System settings</h2></div><button value="cancel" formnovalidate aria-label="Close settings">X</button></div>
       <nav class="settings-tabs" aria-label="Configuration sections">
         <button type="button" class="active" data-settings-tab="general">GENERAL</button>
-        <button type="button" data-settings-tab="color">COLOR PROCESSING</button>
-        <button type="button" data-settings-tab="midi">MIDI CONTROL</button>
         <button type="button" data-settings-tab="devices">DEVICES</button>
       </nav>
 
@@ -527,10 +545,11 @@
         <div class="settings-field-grid">
           <label>PHONE CONNECTION<select id="connectionMode"><option value="usb">USB + Wi-Fi</option><option value="wireless">Wireless (no USB)</option></select></label>
           <label>WIRELESS TRANSFER PORT<input id="wirelessTransferPort" type="number" min="1024" max="65535" value="8080"></label>
-          <label>WI-FI WAKE / RESTART<select id="wirelessAdbEnabled"><option value="false">Off — open CameraScope manually</option><option value="true">On — requires Wireless debugging + pairing</option></select></label>
+          <label>WI-FI WAKE / RESTART<select id="wirelessAdbEnabled"><option value="false">Off — open CameraScope manually</option><option value="true">On — pair via Wireless debugging</option></select></label>
           <p id="connectionHelp" class="connection-help">USB transfers original images. Wi-Fi handles previews and capture timing.</p>
           <label>PC IP ADDRESS<input id="pcIp" placeholder="192.168.50.10"></label>
-          <label>OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
+          <label>WORKSPACE<select id="outputWorkspace"><option value="rig">Physical rig</option><option value="unity">Unity simulator</option></select></label>
+          <label class="wide">OUTPUT FOLDER<input id="outputRoot" placeholder="captures\multi-phone-splat"></label>
           <label class="wide">CAMERASCOPE ROOT<input id="cameraScopeRoot" placeholder="C:\path\to\CameraScope"></label>
           <label>PYTHON EXECUTABLE<input id="pythonExecutable" placeholder="python"></label>
           <label class="wide">OFFICIAL 3DGS ROOT<input id="official3dgsRoot" placeholder="C:\path\to\gaussian-splatting"></label>
@@ -541,7 +560,22 @@
         </div>
       </section>
 
-      <section class="settings-panel color-settings-panel" data-settings-panel="color">
+      <section class="settings-panel" data-settings-panel="devices">
+        <div class="settings-section-head"><div><span>PHONE INVENTORY</span><h3>Capture array</h3></div></div>
+        <p>Phone IPs update at server startup and when you use Wi-Fi Wake / Restart. Connected USB phones provide their current Wi-Fi addresses. Without USB, authorize Wireless debugging.</p>
+        <p id="phoneIpStatus" role="status">Waiting for automatic IP discovery.</p>
+        <div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div>
+        <div id="phoneSettings"></div>
+      </section>
+
+      <footer class="settings-footer"><button type="button" class="primary-action" id="saveSettings">SAVE CONFIGURATION</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="colorSettings" class="settings-dialog" aria-labelledby="colorSettingsTitle">
+    <form method="dialog">
+      <div class="modal-head"><div><span>CAPTURE SETTINGS</span><h2 id="colorSettingsTitle">Color processing</h2></div><button value="cancel" formnovalidate aria-label="Close color processing">X</button></div>
+      <section class="settings-panel active color-settings-panel">
         <div class="color-fleet-head">
           <div><span>SELECTED PHONE STATE</span><h3>Camera2 color processing</h3><p>Requested state and latest fleet verification.</p></div>
           <div><b id="colorFleetStatus">NOT READ</b><button type="button" id="refreshColorBtn">READ SELECTED PHONES</button></div>
@@ -612,30 +646,7 @@
         </div>
       </section>
 
-      <section class="settings-panel" data-settings-panel="midi">
-        <div class="midi-control-head">
-          <div><span>CONTROL SURFACE</span><h3>APC40MKII / Web MIDI</h3></div>
-          <b id="midiStatus">DISCONNECTED</b>
-        </div>
-        <div class="midi-connect-row">
-          <label>MIDI INPUT<select id="midiInput"><option value="">NO DEVICE</option></select></label>
-          <button type="button" class="primary-action" id="connectMidiBtn">CONNECT MIDI</button>
-          <button type="button" id="clearMidiMappingsBtn">CLEAR MAPPINGS</button>
-        </div>
-        <div class="midi-mapping-head"><span>ACTION</span><span>ASSIGNED CONTROL</span><span></span></div>
-        <div class="midi-mapping-list" id="midiMappingList"></div>
-        <output class="midi-event-monitor" id="midiEventMonitor">NO MIDI EVENT</output>
-      </section>
-
-      <section class="settings-panel" data-settings-panel="devices">
-        <div class="settings-section-head"><div><span>PHONE INVENTORY</span><h3>Capture array</h3></div></div>
-        <p>Phone IPs update at server startup and when you use Wi-Fi Wake / Restart. Connected USB phones provide their current Wi-Fi addresses. Without USB, authorize Wireless debugging.</p>
-        <p id="phoneIpStatus" role="status">Waiting for automatic IP discovery.</p>
-        <div class="phone-settings-head"><span>USE</span><span>NAME</span><span>IP ADDRESS</span><span>ADB SERIAL</span></div>
-        <div id="phoneSettings"></div>
-      </section>
-
-      <footer class="settings-footer"><span>Saved color settings are reapplied before capture.</span><button type="button" class="primary-action" id="saveSettings">SAVE CONFIGURATION</button></footer>
+      <footer class="settings-footer"><span>Saved color settings are reapplied before capture.</span><button type="button" class="primary-action" id="saveColorSettings">SAVE COLOR SETTINGS</button></footer>
     </form>
   </dialog>
   <div id="toast"></div>
@@ -645,6 +656,6 @@
   <script src="/cuda-splat-viewer.js?v=0.1.1"></script>
   <script src="/point-cloud-viewer.js?v=0.1.1"></script>
   <script src="/colmap-metadata.js?v=0.1.0"></script>
-  <script src="/app.js?v=0.2.45"></script>
+  <script src="/app.js?v=0.2.54"></script>
 </body>
 </html>
