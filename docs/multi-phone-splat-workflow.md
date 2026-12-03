@@ -49,11 +49,13 @@ for quick demonstrations, as described below.
 
 ### Pseudo-4D DA3 demo
 
-The independent **Splat > DA3 Pseudo-4D** tab is a deliberately parallel demo path. Choose a transferred capture, camera subset, pose source, and **All Frames** or **Single Frame**, then press **Generate DA3 Pseudo-4D Splats**. This calls the simplified sequential DA3 runner and writes one independent Gaussian PLY per synchronized frame under:
+Open **Splat > DA3 > Generate**. Choose a transferred capture, camera subset, and **All Frames** or **Single Frame**. Set **Pose Source** to **Saved Calibration** and select the matching **Calibration Profile**, or choose **DA3 Estimated Poses**. Saved profiles include ChArUco calibrations and completed AprilTag pose recalibrations that reuse existing intrinsics. Select the profile matching the camera positions at capture time; every selected camera needs solved intrinsics and poses. Then press **Generate DA3 Pseudo-4D Splats**. This calls the sequential DA3 runner and writes one independent Gaussian PLY per synchronized frame under:
 
 ```text
 captures/multi-phone-splat/splats/<session>/<frame>/gs_ply/0000.ply
 ```
+
+Generating again replaces the splats for the selected frames using the chosen camera geometry.
 
 Open **Splat Review** and choose an entry labeled `PSEUDO-4D DEMO / DA3 SPLATS PER FRAME`. The review service samples robust PLY bounds, aligns every frame to a shared canonical center/extent, limits residual translation and scale correction to conservative ranges, and applies a forward/backward temporal smoother. The browser retains the operator's orbit/zoom camera, prefetches upcoming frames, and cross-fades consecutive PLY scenes. Play/pause, timeline scrubbing, reset, and free-view remain available.
 
@@ -124,7 +126,7 @@ Sequence JPEGs remain on each phone under CameraScope's `transfer` directory. Th
 adb -s <serial> pull <frames[].file> <session-frame-directory>
 ```
 
-With **System Config > Phone Connection > Wireless (no USB)**, the same exact
+With **System Settings > General > Phone Connection > Wireless (no USB)**, the same exact
 paths are requested through CameraScope's UDP `uploadFile` command. Phones push
 the original bytes to a temporary HTTP receiver bound to the configured PC IP
 and wireless transfer port (default TCP 8080). The localhost dashboard API is
@@ -159,7 +161,7 @@ captures\multi-phone-splat\frames\<session>\
 
 1. Start with `npm start` and open `http://127.0.0.1:4173`.
 2. Open Config and verify CameraScope root, Python, ADB, phone IPs, serials, and selected phones.
-3. In Color Processing, either apply manual fleet settings or select a leader and run Sync Automatic Color. The automatic operation waits for leader AWB convergence and lock, freezes the resulting manual snapshot, applies it to every follower, and verifies the requested state phone by phone.
+3. In **Capture Settings > Color Processing**, either apply manual fleet settings or select a leader and run Sync Automatic Color. The automatic operation waits for leader AWB convergence and lock, freezes the resulting manual snapshot, applies it to every follower, and verifies the requested state phone by phone.
 4. Choose the prefix, frame count, JPEG quality, and Align Before Capture. Saved color settings are reapplied immediately before the synchronized sequence.
 5. Use Wake / Relaunch First only when the operator wants ADB to wake, unlock, and restart CameraScope visibly as part of preflight.
 6. Capture and transfer a sequence, then select the transferred dataset in the desired reconstruction workspace.

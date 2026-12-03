@@ -24,7 +24,6 @@
 
 .atgs-workflow-frame { width: 100%; height: max(650px, calc(100vh - 295px)); border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
 .atgs-popout { color: var(--rice-light); text-decoration: none; font-size: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 5px; }
-.splat-workflow-tabs { flex-wrap: wrap; }
 
 * { box-sizing: border-box; }
 
@@ -195,6 +194,20 @@ select:focus-visible {
 
 .tab.active span { color: #9fddf9; }
 
+.system-settings-button {
+  place-self: center end;
+  min-height: 38px;
+  margin-inline: 12px;
+  padding: 4px 18px;
+  border: 1px solid #adc7dc;
+  border-radius: 4px;
+  color: var(--rice-blue);
+  background: #e2eff9;
+  font-size: 14px;
+  font-weight: 700;
+}
+.system-settings-button:hover { background: #fff; }
+
 .app-shell {
   height: calc(100vh - var(--top-height) - var(--tabs-height));
   display: grid;
@@ -220,13 +233,46 @@ select:focus-visible {
   background: #191d23;
 }
 
-.splat-workflow-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.section-tabs.splat-workflow-tabs {
+  height: auto;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  border: 0;
+  background: transparent;
+}
+.splat-method-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: #191d23;
+}
+.splat-method-title {
+  grid-column: 1 / -1;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
+  font: 600 11px/1.2 Consolas, "SFMono-Regular", monospace;
+  letter-spacing: .6px;
+  text-align: center;
+}
+.splat-method-group:has(button.active) { border-color: var(--rice-medium); }
+.splat-method-group:has(button.active) .splat-method-title { color: #dff4ff; background: #203044; }
+.splat-method-group button { min-height: 36px; }
+.splat-method-group button:focus-visible { outline: 2px solid var(--rice-light); outline-offset: -3px; }
 body.atgs-focus .app-shell { grid-template-columns: minmax(0, 1fr); }
 body.atgs-focus .operator-rail { display: none; }
 body.atgs-focus #splat > .view-heading { display: none; }
 body.atgs-focus .splat-workflow-tabs { margin-top: 0; }
 body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); }
-@media(max-width:800px) { .splat-workflow-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 600px) {
+  .section-tabs.splat-workflow-tabs { grid-template-columns: 1fr; gap: 6px; }
+  .splat-method-group { grid-template-columns: 104px repeat(2, minmax(0, 1fr)); }
+  .splat-method-title { display: grid; place-items: center; grid-column: auto; border-bottom: 0; border-right: 1px solid var(--line); }
+}
 .device-workflow-tabs {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-top: 28px;
@@ -381,7 +427,8 @@ body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); 
 .calibration-tabs {
   height: 42px;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   margin-bottom: 18px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -788,6 +835,7 @@ body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); 
   .global-system time { min-width: 112px; font-size: 19px; }
   .version-label { min-width: 118px; padding-left: 34px; font-size: 15px; }
   .tab { font-size: 17px; }
+  .system-settings-button { min-height: 50px; margin-inline: 22px; padding-inline: 24px; font-size: 18px; }
   .tab span { margin-right: 14px; font-size: 15px; }
   .workspace { padding: 42px 46px 64px; }
   .view-heading { min-height: 92px; margin-bottom: 28px; }
@@ -806,6 +854,8 @@ body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); 
   .calibration-tabs button { font-size: 14px; }
   .section-tabs { height: 62px; margin: 32px 0 28px; }
   .section-tabs button { font-size: 14px; }
+  .splat-method-title { padding-block: 9px; font-size: 14px; }
+  .splat-method-group button { min-height: 44px; }
   .charuco-workbench { gap: 28px; grid-template-columns: minmax(720px, .9fr) minmax(820px, 1.1fr); }
   .charuco-fields { gap: 20px; padding: 28px; }
   .charuco-fields label, .charuco-actions button, .charuco-session-metrics span { font-size: 13px; }
@@ -836,7 +886,8 @@ body.atgs-focus .atgs-workflow-frame { height: max(600px, calc(100vh - 290px)); 
   body { overflow: auto; }
   .topbar { grid-template-columns: 1fr auto; }
   .product-title { display: none; }
-  .workflow-tabs { overflow-x: auto; grid-template-columns: repeat(3, minmax(150px, 1fr)); }
+  .workflow-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)) auto; }
+  .system-settings-button { margin-inline: 6px; padding-inline: 10px; }
   .app-shell { height: auto; min-height: calc(100vh - var(--top-height) - var(--tabs-height)); grid-template-columns: 1fr; }
   .workspace { overflow: visible; }
   .operator-rail { position: static; width: 100%; }

@@ -49,6 +49,14 @@ class CaptureSession:
         if not manifest_path.is_file():
             raise ValueError(f"Capture session has no frame-manifest.json: {root}")
         manifest = read_json(manifest_path)
+        unity = manifest.get("unity") or {}
+        original_take = None
+        if unity.get("layout") == "camera-folders":
+            source = Path(unity["source"])
+            workspace = root.parent.parent
+            original_take = (workspace / source).resolve()
+            if source.is_absolute() or len(source.parts) != 2 or not original_take.is_relative_to(workspace) or ".." in source.parts:
+                raise ValueError("Invalid Unity take path")
         groups: list[FrameGroup] = []
         session_cameras: set[str] = set()
         seen_indices: set[int] = set()
@@ -73,7 +81,15 @@ class CaptureSession:
                     camera_id = match.group(1).lower() if match else ""
                 if not camera_id or camera_id in images:
                     raise ValueError(f"Missing or duplicate camera ID in frame {index}")
-                image_path = folder / str(item["file"])
+                if original_take is None:
+                    image_path = folder / str(item["file"])
+                else:
+                    image = str(item.get("image", ""))
+                    if not re.fullmatch(r"Cam_\d+/frame_\d{6,}\.png", image, re.IGNORECASE):
+                        raise ValueError("Invalid Unity image path")
+                    image_path = (original_take / image).resolve()
+                    if not image_path.is_relative_to(original_take):
+                        raise ValueError("Unity image is outside the capture")
                 if not image_path.is_file():
                     raise ValueError(f"Transferred image is missing: {image_path}")
                 images[camera_id] = image_path

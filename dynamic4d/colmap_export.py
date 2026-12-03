@@ -21,7 +21,9 @@ class InitializationQualityError(RuntimeError):
         details = "; ".join(f"{check['label']}: {check['value']} (threshold {check['threshold']})"
                             for check in checks if check["status"] != "pass")
         super().__init__("Filtered COLMAP geometry did not pass every initialization quality check; "
-                         f"initial-points.ply was not accepted. {details}. Review official-dataset-report.json.")
+                         f"initial-points.ply was not accepted. {details}. "
+                         "Check camera geometry and scene scale, or use the matching saved calibration. "
+                         "Review official-dataset-report.json.")
 
 
 def _camera_sort_key(camera_id: str) -> tuple[int, str]:

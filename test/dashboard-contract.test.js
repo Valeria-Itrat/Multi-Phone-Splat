@@ -77,7 +77,7 @@ test('dashboard exposes versioning and a live pop-out process log', () => {
   assert.match(processLog, /VERSION 0\.2/);
   assert.match(processLog, /id="processLog"/);
   assert.match(processLog, /process-log\.js\?v=0\.1/);
-  assert.match(html, /app\.js\?v=0\.2\.45/);
+  assert.match(html, /app\.js\?v=0\.2\.54/);
   assert.match(html, /id="deselectAllPhonesBtn"/);
   assert.match(app, /function deselectAllPhones\(\)/);
 });
@@ -90,17 +90,16 @@ test('capture settings expose a disposable configuration review grid', () => {
   assert.match(app, /closeConfigurationReview/);
 });
 
-test('participant preview uses a dedicated non-rig phone and mirrors capture state', () => {
+test('participant preview selects an inventory device and mirrors capture state', () => {
   assert.match(html, /id="openParticipantPreviewBtn"/);
   assert.match(html, /id="wakeParticipantPreviewBtn"/);
   assert.match(app, /participant-preview\.html/);
   assert.match(participantPreview, /id="captureLabel"/);
-  assert.match(server, /ip: '192\.168\.50\.112'/);
-  assert.match(server, /name: 'participant-preview'/);
+  assert.match(html, /id="participantPreviewDevice"/);
+  assert.match(server, /participantPhone\(config\)/);
   assert.match(server, /\/api\/participant-preview/);
   assert.match(server, /wakeParticipantPreview/);
   assert.match(server, /state:'capturing'/);
-  assert.doesNotMatch(fs.readFileSync(path.join(root, 'config', 'phone-inventory.json'), 'utf8'), /192\.168\.50\.112/);
 });
 
 test('calibration view exposes synchronized automatic ChArUco acquisition', () => {
@@ -157,14 +156,11 @@ test('calibration view runs the filtered K1 solver in the cam-1 frame', () => {
   assert.match(html, /id="calibrationWorldOrigin"[^>]*value="CAM-1 \/ REFERENCE CAMERA"/);
 });
 
-test('operator actions follow preparation, acquisition, and reconstruction order', () => {
+test('operator actions group preparation and acquisition in two unnumbered sections', () => {
+  const panel = html.match(/<section class="rail-section action-panel">([\s\S]*?)<\/section>/)[1];
   assert.doesNotMatch(html, /id="applyBtn"/);
-  assert.match(html, /01 PREPARE ARRAY/);
-  assert.match(html, /02 ACQUIRE DATA/);
-  assert.match(html, /03 RECONSTRUCT/);
-  assert.match(html, /CAPTURE \+ TRANSFER/);
-  assert.match(html, /RETRY LAST TRANSFER/);
-  assert.match(html, /COMPUTE SELECTED INPUT/);
+  assert.deepEqual([...panel.matchAll(/class="action-stage-label">([^<]+)/g)].map(match => match[1]), ['PREPARE ARRAY', 'ACQUIRE DATA']);
+  assert.deepEqual([...panel.matchAll(/<button id="([^"]+)"/g)].map(match => match[1]), ['wakeBtn', 'syncBtn', 'captureBtn', 'transferBtn', 'stopBtn']);
   assert.match(html, /id="computePseudo4dBtn"/);
   assert.match(html, /GENERATE DA3 PSEUDO-4D SPLATS/);
 });
@@ -276,7 +272,7 @@ test('DA3 review uses an independent smooth temporal free-view player', () => {
 });
 
 test('splat generation explicitly selects capture session and frame scope', () => {
-  for (const id of ['splatInputSession', 'splatFrameScope', 'splatInputFrame', 'refreshSplatInputs', 'captureSingleSplatFrame']) {
+  for (const id of ['splatInputSession', 'splatFrameScope', 'splatInputFrame', 'refreshSplatInputs']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/splat-inputs/);
@@ -372,18 +368,22 @@ test('splat review can define the scene up direction', () => {
   assert.match(app, /viewer\?\.setUpAxis/);
 });
 
-test('system settings expose learnable Web MIDI controls', () => {
-  for (const id of ['connectMidiBtn', 'midiInput', 'midiStatus', 'midiMappingList', 'clearMidiMappingsBtn', 'midiEventMonitor']) {
-    assert.match(html, new RegExp(`id="${id}"`));
-  }
-  assert.match(app, /requestMIDIAccess/);
-  assert.match(app, /MIDI_ACTIONS/);
-  assert.match(app, /charuco_capture/);
+test('system settings opens from the main navigation and contains General and Devices', () => {
+  const nav = html.match(/<nav class="workflow-tabs"[^>]*>([\s\S]*?)<\/nav>/)[1];
+  assert.match(nav, /id="settingsBtn"[^>]*aria-controls="settings"/);
+  const tabs = [...html.matchAll(/data-settings-tab="([^"]+)"/g)].map(match => match[1]);
+  const panels = [...html.matchAll(/data-settings-panel="([^"]+)"/g)].map(match => match[1]);
+  assert.deepEqual(tabs, ['general', 'devices']);
+  assert.deepEqual(panels, tabs);
 });
 
-test('system settings expose CameraScope fleet color processing controls', () => {
+test('Capture Settings opens a dedicated CameraScope color processing dialog', () => {
+  const capture = html.match(/<section class="rail-section control-panel">([\s\S]*?)<\/section>/)[1];
+  assert.match(capture, /id="colorSettingsBtn"[^>]*aria-controls="colorSettings"/);
+  const colorDialog = html.match(/<dialog id="colorSettings"[^>]*>([\s\S]*?)<\/dialog>/)[1];
+  assert.match(colorDialog, /id="saveColorSettings"/);
   for (const id of ['awbMode', 'wbGainR', 'colorCorrectionMode', 'colorMatrix0', 'tonemapMode', 'tonemapCurveRed', 'tonemapGamma', 'tonemapPreset', 'noiseReductionMode', 'edgeMode', 'hotPixelMode', 'shadingMode', 'refreshColorBtn', 'applyColorBtn', 'resetColorBtn', 'colorLeader', 'syncAutoColorBtn', 'autoColorSearching', 'autoColorConverged', 'autoColorLocked']) {
-    assert.match(html, new RegExp(`id="${id}"`));
+    assert.match(colorDialog, new RegExp(`id="${id}"`));
   }
   assert.match(app, /\/api\/color-processing/);
   assert.match(app, /\/api\/color-processing\/follow-leader/);

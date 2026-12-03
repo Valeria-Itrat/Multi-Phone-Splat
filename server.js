@@ -9,9 +9,14 @@ const { canWakePhones, wirelessAdbEnabled, restartCameraScope } = require('./lib
 const { PhoneIpDiscovery, resolveWakePhones } = require('./lib/phone-ip-discovery');
 const { CalibrationPipeline } = require('./lib/calibration-pipeline');
 const { PoseCalibration, listIntrinsicProfiles } = require('./lib/pose-calibration');
-const { generationSelection, reserveGenerationRun } = require('./lib/splat-generation');
+const { participantPhone, normalizeParticipantPreview } = require('./lib/participant-preview');
+const { generationSelection, reserveGenerationRun, trainingPreviewCamera } = require('./lib/splat-generation');
 const { colmapInitializationLabel } = require('./public/colmap-metadata');
 const { listSplatCalibrationProfiles } = require('./lib/splat-calibration-profiles');
+const { writeDa3Calibration } = require('./lib/da3-calibration');
+const { listUnityCalibrationProfiles, writeGenerationCalibration } = require('./lib/unity-calibration-profiles');
+const { publishRig, publishedRig } = require('./lib/unity-rig');
+const { listUnityCaptures, importUnityCapture, createUnityCaptureIndex, originalUnityImage } = require('./lib/unity-captures');
 const { buildStabilization } = require('./lib/pseudo4d-review');
 const { readCrop, saveCrop } = require('./lib/splat-crop');
 const { AtgsService } = require('./lib/atgs');
@@ -43,6 +48,9 @@ const {
 } = require('./lib/charuco-calibration');
 
 const ROOT = __dirname;
+const UNITY_CAPTURES = path.resolve(ROOT, process.env.SPLAT_UNITY_CAPTURES || '../universal-reconstruction-simulator/captures');
+const unityCaptureIndex = createUnityCaptureIndex(UNITY_CAPTURES);
+const isUnityOutput = folder => path.relative(UNITY_CAPTURES, path.resolve(ROOT, folder || DEFAULTS.outputRoot)) === '';
 const PUBLIC = path.join(ROOT, 'public');
 const SUPERSPLAT_DIST = path.resolve(process.env.SUPERSPLAT_ROOT || 'C:\\Users\\EXP_Research\\repo\\supersplat', 'dist');
 const CONFIG = path.join(ROOT, '.camerascope', 'webapp-config.json');
@@ -63,7 +71,7 @@ const DEFAULTS = {
   frameCount: 90, sessionPrefix: 'multi-phone-splat', alignBeforeCapture: true, phaseStaggerMs: 0, intervalMode: 'auto', syncSamples: 30,
   wakeBeforeCapture: false, cameraScopeRoot: 'C:\\Users\\EXP_Research\\OneDrive - Rice University\\Documents\\GitHub\\CameraScope', pythonExecutable: 'python', adbExecutable: 'adb',
   pcIp: '192.168.50.10', outputRoot: 'captures\\multi-phone-splat', colorLeaderId: 'cam-1', charucoAutoIntervalMs: 2000, charucoBatchPoseCount: 20,
-  participantPreview: { ip: '192.168.50.112', enabled: true },
+  participantPreview: { phoneId: null },
   official4dgsRoot: 'C:\\Users\\EXP_Research\\repo\\4DGaussians',
   official3dgsRoot: path.join(ROOT, 'third_party', 'gaussian-splatting'),
   official3dgsPython: path.join(ROOT, '.venv-3dgs', 'Scripts', 'python.exe'),
@@ -75,16 +83,15 @@ let job;
 let gateway = null;
 let gatewayLogs = [];
 const configurationReviews = new Map();
+let configurationReviewBusy = false;
+let participantPreviewWakeBusy = false;
 const CONFIG_REVIEW_ROOT = path.join(ROOT, '.camerascope', 'configuration-reviews');
 const MTX_DIR = path.join(ROOT, 'tools', 'mediamtx');
 const MTX_EXE = path.join(MTX_DIR, 'mediamtx.exe');
 const MTX_CONFIG = path.join(ROOT, '.camerascope', 'mediamtx.generated.yml');
 const VIDEO_PORT_BASE = 5004;
 const META_PORT_BASE = 6004;
-const PARTICIPANT_PREVIEW_ROUTE = {
-  name: 'participant-preview', videoPort: 5098, metadataPort: 6098,
-  webrtcUrl: 'http://127.0.0.1:8889/participant-preview?controls=false&muted=true&autoplay=true&playsInline=true'
-};
+
 const execFileAsync = promisify(execFile);
 const cameraScopeCli = () => path.join(config.cameraScopeRoot || DEFAULTS.cameraScopeRoot, 'scripts', 'camerascope_cli.py');
 const CALIBRATION_PYTHON = path.join(ROOT, '.venv-calibration', 'Scripts', 'python.exe');
@@ -116,7 +123,7 @@ function gatewayConfig() {
   const paths = config.phones.map((_, i) => {
     const r = routeFor(i);
     return `  ${r.name}:\n    source: udp+rtp://0.0.0.0:${r.videoPort}\n    rtpSDP: |\n      v=0\n      o=- 0 0 IN IP4 127.0.0.1\n      s=CameraScope ${r.name}\n      c=IN IP4 0.0.0.0\n      t=0 0\n      m=video ${r.videoPort} RTP/AVP 96\n      a=rtpmap:96 H264/90000\n      a=fmtp:96 packetization-mode=1\n`;
-  }).join('') + `  ${PARTICIPANT_PREVIEW_ROUTE.name}:\n    source: udp+rtp://0.0.0.0:${PARTICIPANT_PREVIEW_ROUTE.videoPort}\n    rtpSDP: |\n      v=0\n      o=- 0 0 IN IP4 127.0.0.1\n      s=CameraScope participant preview\n      c=IN IP4 0.0.0.0\n      t=0 0\n      m=video ${PARTICIPANT_PREVIEW_ROUTE.videoPort} RTP/AVP 96\n      a=rtpmap:96 H264/90000\n      a=fmtp:96 packetization-mode=1\n`;
+  }).join('');
   return `logLevel: info\napi: true\napiAddress: 127.0.0.1:9997\nrtsp: false\nrtmp: false\nhls: false\nsrt: false\nplayback: false\nwebrtc: true\nwebrtcAddress: :8889\nwebrtcAllowOrigins: ['*']\nwebrtcLocalUDPAddress: :8189\nwebrtcLocalTCPAddress: :8189\npaths:\n${paths}`;
 }
 async function readGatewayPaths() {
@@ -195,13 +202,14 @@ function configurePhones() {
   return results;
 }
 function configureParticipantPreview() {
-  const participant = config.participantPreview || DEFAULTS.participantPreview;
-  if (participant.enabled === false || !participant.ip) throw new Error('Participant preview is disabled or has no IP address');
+  const participant = participantPhone(config);
+  if (!participant?.ip) return null;
+  const route = routeFor(config.phones.findIndex(phone => phone.id === participant.id));
   const socket = dgram.createSocket('udp4');
-  const payload = Buffer.from(JSON.stringify({ cmd:'setUdp', host:config.pcIp, videoPort:PARTICIPANT_PREVIEW_ROUTE.videoPort, metadataPort:PARTICIPANT_PREVIEW_ROUTE.metadataPort, streamEnabled:true }));
+  const payload = Buffer.from(JSON.stringify({ cmd:'setUdp', host:config.pcIp, videoPort:route.videoPort, metadataPort:route.metadataPort, streamEnabled:true }));
   socket.send(payload, 5010, participant.ip);
   setTimeout(() => socket.close(), 500);
-  return { ...PARTICIPANT_PREVIEW_ROUTE, ip:participant.ip };
+  return { ...route, ip:participant.ip, phoneId:participant.id };
 }
 async function configurePhonesRepeated(attempts = 3) {
   let routes = [];
@@ -422,42 +430,36 @@ async function relaunchPhonesWireless() {
 }
 async function wakeParticipantPreview() {
   if (isWireless(config)) throw new Error('Wireless mode: open CameraScope manually on the preview phone');
-  const participant = config.participantPreview || DEFAULTS.participantPreview;
-  const targetIp = String(participant.ip || '').trim();
-  if (!targetIp) throw new Error('Participant preview IP is not configured');
-  const list = await adb(['devices']);
-  const serials = list.split(/\r?\n/).filter(line => /\tdevice$/.test(line)).map(line => line.split('\t')[0]);
-  let device = null;
-  for (const serial of serials) {
-    try {
-      const address = await adb(['-s', serial, 'shell', 'ip', '-f', 'inet', 'addr', 'show', 'wlan0']);
-      if ((address.match(/inet\s+([0-9.]+)/) || [])[1] === targetIp) { device = serial; break; }
-    } catch {}
-  }
-  if (!device) throw new Error(`Participant phone ${targetIp} is not connected through ADB`);
-  await adb(['-s', device, 'shell', 'input', 'keyevent', 'KEYCODE_WAKEUP']);
-  await adb(['-s', device, 'shell', 'wm', 'dismiss-keyguard']);
-  await adb(['-s', device, 'shell', 'input', 'keyevent', '82']);
-  await adb(['-s', device, 'shell', 'am', 'force-stop', 'com.explab.camera']);
-  await adb(['-s', device, 'shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', 'com.explab.camera/.MainActivity'], 15000);
-  await new Promise(resolve => setTimeout(resolve, 1200));
-  const cameraId = config.cameraFacing === 'front' ? '1' : '0';
-  await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', targetIp, '--timeout', '3', 'set', '--camera', cameraId, '--stream', '--capture'], { timeout:10000, windowsHide:true });
-  // CameraScope can rebuild its Camera2 session after the CLI command. Route
-  // the UDP output afterwards so the new session publishes to the preview path.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    configureParticipantPreview();
-    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500));
-  }
-  let streamReady = false;
-  for (let attempt = 0; attempt < 8; attempt++) {
-    const paths = await readGatewayPaths();
-    streamReady = !!paths?.find(item => item.name === PARTICIPANT_PREVIEW_ROUTE.name)?.ready;
-    if (streamReady) break;
-    await new Promise(resolve => setTimeout(resolve, 250));
-  }
-  if (!streamReady) throw new Error(`Phone ${targetIp} is awake, but its preview stream did not start`);
-  return { ok:true, streamReady:true, ip:targetIp, serial:device, cameraFacing:config.cameraFacing, route:PARTICIPANT_PREVIEW_ROUTE.name };
+  const participant = participantPhone(config);
+  if (!participant) throw new Error('Select a participant preview device first');
+  if (participantPreviewWakeBusy) throw new Error('The participant preview phone is already waking');
+  participantPreviewWakeBusy = true;
+  try {
+    const [resolved] = await resolveWakePhones(config, [participant], adb);
+    if (!resolved.device) throw new Error(resolved.error);
+    const device = resolved.device;
+    const targetIp = device.ip;
+    saveConfig({ phones:config.phones.map(phone => phone.id === participant.id ? { ...phone, ip:targetIp } : phone) });
+    await restartCameraScope(adb, device.transport);
+    await new Promise(resolve => setTimeout(resolve, 1200));
+    const cameraId = config.cameraFacing === 'front' ? '1' : '0';
+    await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', targetIp, '--timeout', '3', 'set', '--camera', cameraId, '--stream', '--capture'], { timeout:10000, windowsHide:true });
+    // Share this device's normal live stream with the participant window.
+    let route;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      route = configureParticipantPreview();
+      if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    let streamReady = false;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const paths = await readGatewayPaths();
+      streamReady = !!paths?.find(item => item.name === route.name)?.ready;
+      if (streamReady) break;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+    if (!streamReady) throw new Error(`Phone ${targetIp} is awake, but its preview stream did not start`);
+    return { ok:true, streamReady:true, ip:targetIp, phoneId:participant.id, serial:device.serial, cameraFacing:config.cameraFacing, route:route.name };
+  } finally { participantPreviewWakeBusy = false; }
 }
 
 async function applyCameraFacing(facing) {
@@ -482,7 +484,8 @@ async function currentPhoneIp(phone) {
   } catch { return phone.ip; }
 }
 
-async function createConfigurationReview() {
+async function createConfigurationReview(signal) {
+  signal?.throwIfAborted();
   if (job?.state === 'running' || captureService.running) throw new Error('Wait for the active workflow to finish');
   const phones = selectedPhones(config);
   if (!phones.length) throw new Error('Select at least one phone');
@@ -490,21 +493,24 @@ async function createConfigurationReview() {
   const directory = path.join(CONFIG_REVIEW_ROOT, token);
   fs.mkdirSync(directory, { recursive: true });
   const cameraId = config.cameraFacing === 'front' ? '1' : '0';
-  const receiver = isWireless(config) ? await new WirelessReceiver({ host:config.pcIp, port:config.wirelessTransferPort }).start() : null;
+  const receiver = isWireless(config) ? await new WirelessReceiver({ host:config.pcIp, port:config.wirelessTransferPort, timeoutMs:15000 }).start() : null;
+  const cancelTransfer = () => { receiver?.close().catch(() => {}); };
+  signal?.addEventListener('abort', cancelTransfer, { once:true });
   const images = [];
   const capturePhone = async phone => {
     const ip = await currentPhoneIp(phone);
     const fileName = `${phone.id}.jpg`;
     const requestId = `${token}-${phone.id}`;
     try {
+      signal?.throwIfAborted();
       await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', ip, '--timeout', '5', 'set',
         '--camera', cameraId, '--capture', '--stream', '--iso', String(Number(config.iso) || 100),
         '--exposure-ms', String(Number(config.exposureMs) || 8), '--frame-ms', String(1000 / (Number(config.frameRate) || 30))
-      ], { timeout:15000, windowsHide:true });
+      ], { timeout:15000, windowsHide:true, signal });
       const capture = await execFileAsync(config.pythonExecutable || 'python', [cameraScopeCli(), '--host', ip,
         '--timeout', '12', '--completion-timeout', '20', 'jpg', '--skip-setup', '--prefix', token,
         '--request-id', requestId, '--file-name', fileName
-      ], { timeout:30000, windowsHide:true });
+      ], { timeout:30000, windowsHide:true, signal });
       const reportedFile = (String(capture.stdout).split(/\r?\n/).find(line => /^JPG:/i.test(line.trim())) || '').match(/\bfile=([^\s]+)/i)?.[1];
       if (!reportedFile) throw new Error('CameraScope did not return the JPEG path');
       const remoteRoot = '/storage/emulated/0/Android/data/com.explab.camera/files/CameraScope/';
@@ -514,15 +520,29 @@ async function createConfigurationReview() {
       else await adb(['-s', phone.serial, 'pull', remoteFile, localFile], 60000);
       return { id:phone.id, name:phone.name, ip, serial:phone.serial, ok:true, fileName, remoteFile, url:`/api/configuration-review/image?token=${encodeURIComponent(token)}&camera=${encodeURIComponent(phone.id)}` };
     } catch (error) {
+      signal?.throwIfAborted();
       const detail = String(error.stderr || error.stdout || error.message || error).split(/\r?\n/).filter(Boolean).at(-1);
       return { id:phone.id, name:phone.name, ip, serial:phone.serial, ok:false, error:detail || 'Capture failed' };
     }
   };
   try {
     for (let offset = 0; offset < phones.length; offset += 2) {
-      images.push(...await Promise.all(phones.slice(offset, offset + 2).map(capturePhone)));
+      signal?.throwIfAborted();
+      const batch = await Promise.allSettled(phones.slice(offset, offset + 2).map(capturePhone));
+      const failed = batch.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      images.push(...batch.map(result => result.value));
     }
-  } finally { if (receiver) await receiver.close(); }
+    signal?.throwIfAborted();
+  } catch (error) {
+    // The directory belongs only to this disposable review, never a capture session.
+    if (receiver) await receiver.close();
+    if (isWithin(CONFIG_REVIEW_ROOT, directory)) fs.rmSync(directory, { recursive:true, force:true });
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancelTransfer);
+    if (receiver) await receiver.close();
+  }
   const review = { token, directory, images, createdAt:Date.now(), wireless:!!receiver };
   configurationReviews.set(token, review);
   return { token, images:images.map(({ remoteFile, ...image }) => image) };
@@ -577,9 +597,12 @@ function participantCaptureState() {
 }
 
 function participantPreviewState(paths) {
-  const configured = config.participantPreview || DEFAULTS.participantPreview;
-  const pathState = paths?.find(item => item.name === PARTICIPANT_PREVIEW_ROUTE.name);
-  return { ...PARTICIPANT_PREVIEW_ROUTE, ip:configured.ip, enabled:configured.enabled !== false, ready:!!pathState?.ready, capture:participantCaptureState() };
+  const phone = participantPhone(config);
+  const route = phone ? routeFor(config.phones.findIndex(item => item.id === phone.id)) : null;
+  const pathState = route && paths?.find(item => item.name === route.name);
+  return { ...route, phoneId:phone?.id || null, ip:phone?.ip || '', enabled:!!phone,
+    webrtcUrl:route?.webrtcUrl || null, canWake:!!phone && !isWireless(config),
+    ready:!!phone?.ip && !!pathState?.ready, capture:participantCaptureState() };
 }
 
 function loadConfig() {
@@ -600,10 +623,18 @@ function loadConfig() {
     let charuco;
     try { charuco = validateCharucoConfig({ ...(saved.charuco || DEFAULT_CHARUCO), framesPerPose: 1 }); }
     catch { charuco = { ...DEFAULT_CHARUCO }; }
-    return { ...DEFAULTS, ...saved, colorProcessing, charuco, phones };
+    const participantPreview = normalizeParticipantPreview(saved.participantPreview, phones);
+    return { ...DEFAULTS, ...saved, colorProcessing, charuco, phones, participantPreview };
   } catch { return { ...DEFAULTS, phones: DEFAULTS.phones.map(phone => ({ ...phone })) }; }
 }
 function saveConfig(next) {
+  const previousFolder = config.outputRoot || DEFAULTS.outputRoot;
+  const nextFolder = next.outputRoot ?? previousFolder;
+  const folderChanged = path.relative(path.resolve(ROOT, previousFolder), path.resolve(ROOT, nextFolder || DEFAULTS.outputRoot)) !== '';
+  if (folderChanged && (captureService.running || job?.state === 'running' || calibrationJob.state === 'running' || poseCalibration.running || dynamic4dProcess || charucoAutoCapture.active))
+    throw new Error('Wait for the active workflow to finish before switching output folders.');
+  const rigOutputRoot = isUnityOutput(nextFolder) ? (isUnityOutput(previousFolder) ? config.rigOutputRoot : previousFolder) : nextFolder;
+  const { outputFolders, ...settings } = next;
   const connection = { ...config, ...next };
   validateConnection(connection);
   if ((captureService.running || job?.state === 'running') && ['connectionMode', 'pcIp', 'wirelessTransferPort', 'wirelessAdbEnabled'].some(key => connection[key] !== config[key])) {
@@ -618,10 +649,26 @@ function saveConfig(next) {
     return inventoryPhone ? { ...phone, ...inventoryPhone,
       ip:phone.ip || inventoryPhone.ip, enabled: phone.enabled !== false } : phone;
   });
-  config = { ...config, ...next, phones, colorProcessing, charuco, phaseStaggerMs };
+  const participantPreview = normalizeParticipantPreview(next.participantPreview ?? config.participantPreview, phones, true);
+  if (participantPreview.phoneId !== (config.participantPreview?.phoneId || null)) {
+    const activeSession = loadLatestCharucoSession(ROOT, config.outputRoot);
+    if (captureService.running || job?.state === 'running' || calibrationJob.state === 'running' || poseCalibration.running ||
+        dynamic4dProcess || charucoAutoCapture.active || configurationReviewBusy || participantPreviewWakeBusy ||
+        ['arming', 'collecting', 'arm_failed'].includes(activeSession?.status)) {
+      throw new Error('Finish the active workflow or ChArUco session before changing the participant preview device');
+    }
+  }
+  config = { ...config, ...settings, rigOutputRoot, phones, colorProcessing, charuco, phaseStaggerMs, participantPreview };
   if (!canWakePhones(config)) config.wakeBeforeCapture = false;
   fs.mkdirSync(path.dirname(CONFIG), { recursive: true });
   fs.writeFileSync(CONFIG, JSON.stringify(config, null, 2));
+}
+function rigOutputFolder() {
+  return isUnityOutput(config.outputRoot) ? config.rigOutputRoot || DEFAULTS.outputRoot : config.outputRoot || DEFAULTS.outputRoot;
+}
+function dashboardConfig() {
+  return { ...config, outputFolders: { unity: UNITY_CAPTURES, rig: rigOutputFolder(), active: isUnityOutput(config.outputRoot) ? 'unity' : 'rig' },
+    phones: config.phones.map((p,i) => ({ ...p, ...routeFor(i) })) };
 }
 function json(res, code, data) {
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -751,10 +798,12 @@ function splatInputSessions(selectedSessionName = null) {
     if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return [];
     try {
       const manifest = readJsonFile(manifestPath);
+      const linked = manifest.unity?.layout === 'camera-folders';
+      if (linked && (!isUnityOutput(outputRoot) || !unityCaptureIndex.includes(manifest.unity.source, entry.name))) return [];
       const manifestFrames = Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : [];
       const frameCount = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).reduce((count, frame) => {
         const frameDir = path.resolve(sessionDir, frame.folder || '');
-        return count + (frame.folder && isWithin(sessionDir, frameDir) && fs.existsSync(frameDir) ? 1 : 0);
+        return count + (frame.folder && isWithin(sessionDir, frameDir) && (linked || fs.existsSync(frameDir)) ? 1 : 0);
       }, 0);
       if (!frameCount) return [];
       const cameraIds = [...new Set(manifestFrames.flatMap(frame => Array.isArray(frame.files) ? frame.files : [])
@@ -765,7 +814,8 @@ function splatInputSessions(selectedSessionName = null) {
       return [{
         session: entry.name,
         createdAt: manifest.createdAt || stat.mtime.toISOString(),
-        modifiedAt: stat.mtime.toISOString(),
+        unity: manifest.source === 'unity' ? manifest.unity : null,
+        modifiedAt: linked ? new Date(manifest.unity.modified).toISOString() : stat.mtime.toISOString(),
         frameCount,
         cameraIds
       }];
@@ -788,7 +838,7 @@ function splatInputSessions(selectedSessionName = null) {
     const selectedSessionDir = path.dirname(selectedManifestPath);
     selectedFrames = (Array.isArray(selectedManifest.frames) ? selectedManifest.frames : selectedManifest.frames ? [selectedManifest.frames] : []).flatMap((frame, index) => {
       const frameDir = path.resolve(selectedSessionDir, frame.folder || '');
-      if (!frame.folder || !isWithin(selectedSessionDir, frameDir) || !fs.existsSync(frameDir)) return [];
+      if (!frame.folder || !isWithin(selectedSessionDir, frameDir) || (selectedManifest.unity?.layout !== 'camera-folders' && !fs.existsSync(frameDir))) return [];
       return [{
         index: frame.sequenceIndex ?? frame.frameIndex ?? frame.index ?? index,
         folder: frame.folder,
@@ -825,7 +875,8 @@ function resolveSplatInput(sessionName, frameFolder) {
 function runWorkflow(mode, value = {}) {
   if (job.state === 'running' || captureService.running) throw new Error('A workflow is already running');
   const overrides = {};
-  if (mode === 'full' || (mode === 'compute' && value.useCalibratedCameras)) {
+  let da3Calibration = null;
+  if (mode === 'full') {
     const calibration = splatCalibrationSummary(value.calibrationSessionId);
     overrides.calibrationSummary = calibration.summaryPath;
   }
@@ -837,6 +888,13 @@ function runWorkflow(mode, value = {}) {
     overrides.cameraIds = [...new Set((Array.isArray(value.cameraIds) ? value.cameraIds : []).map(id => String(id).toLowerCase()))];
     if (overrides.cameraIds.length < 2) throw new Error('Select at least two cameras for DA3');
     if (overrides.cameraIds.some(id => !availableCameraIds.has(id))) throw new Error('A selected DA3 camera is not available in this capture');
+    // Explicitly clear any saved setting when DA3 estimates the poses.
+    overrides.calibrationSummary = null;
+    if (value.useCalibratedCameras) {
+      da3Calibration = generationCalibrationProfile(value.calibrationProfileId, undefined, 2);
+      overrides.calibrationSummary = writeDa3Calibration(da3Calibration, overrides.cameraIds,
+        path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats', input.session.session, 'calibrations'));
+    }
   }
   if (mode === 'capture-transfer' && value.singleFrame) overrides.frameCount = 1;
   job = createJob(mode);
@@ -845,7 +903,7 @@ function runWorkflow(mode, value = {}) {
     job.sequenceExpected = selectedPhones(config).length;
   }
   job.calibration = overrides.calibrationSummary
-    ? { mode: 'calibrated', sessionId: value.calibrationSessionId, summaryPath: overrides.calibrationSummary }
+    ? { mode: 'calibrated', profileId: da3Calibration?.id, sessionId: da3Calibration?.sessionId || value.calibrationSessionId, summaryPath: overrides.calibrationSummary }
     : { mode: 'estimated' };
   captureService.run(mode, overrides).then(() => {
     if (job.state !== 'running') return;
@@ -856,8 +914,7 @@ function runWorkflow(mode, value = {}) {
     addLog(error.message);
     Object.assign(job, { state: 'failed', phase: error.message === 'Workflow cancelled' ? 'Workflow cancelled' : 'Workflow failed', failure: error.message, completedAt: new Date().toISOString(), exitCode: 1 });
   });
-  const participant = config.participantPreview || DEFAULTS.participantPreview;
-  if (participant.enabled !== false && participant.ip) {
+  if (['capture', 'capture-transfer', 'full'].includes(mode) && participantPhone(config)?.ip) {
     configureParticipantPreview();
   }
 }
@@ -881,6 +938,7 @@ function dynamic4dRuns() {
       const dynamicReportPath = path.join(directory, 'official-4dgs', 'training', 'dynamic-report.json');
       const report3dgsPath = path.join(directory, 'official-3dgs', 'training', '3dgs-report.json');
       const staticReport = fs.existsSync(staticReportPath) ? readJsonFile(staticReportPath) : null;
+      const report3dgs = fs.existsSync(report3dgsPath) ? readJsonFile(report3dgsPath) : null;
       const initialPointsPath = path.join(directory, 'official-4dgs', 'dataset', 'initial-points.ply');
       const hasStatic = Boolean(staticReport?.initialPointCloudAccepted && fs.existsSync(initialPointsPath));
       const hasDynamicArtifact = fs.existsSync(dynamicReportPath);
@@ -894,7 +952,7 @@ function dynamic4dRuns() {
         hasAudit: fs.existsSync(auditPath),
         hasStatic,
         hasDynamic: hasDynamicArtifact,
-        has3dgs: fs.existsSync(report3dgsPath),
+        has3dgs: report3dgs?.status === 'complete' && manifest.status !== 'failed',
         report3dgsPath: fs.existsSync(report3dgsPath) ? report3dgsPath : null,
         dynamicStale,
         datasetPath: fs.existsSync(datasetPath) ? datasetPath : null,
@@ -1018,18 +1076,20 @@ function dynamic4dState() {
     running: Boolean(dynamic4dProcess),
     job: job?.mode === 'dynamic4d' ? job : null,
     sessions: inputs.sessions,
-    calibrationProfiles: generationCalibrationProfiles(),
+    calibrationProfiles: generationCalibrationProfiles().map(({ geometry, ...profile }) => profile),
     runs: dynamic4dRuns()
   };
 }
 
-function generationCalibrationProfiles() {
-  return listSplatCalibrationProfiles(calibrationSessionRoot(), session => calibrationPipeline.getProgress(session));
+function generationCalibrationProfiles(root, minimumCameras = 3) {
+  const saved = listSplatCalibrationProfiles(root || calibrationSessionRoot(), session => calibrationPipeline.getProgress(session), minimumCameras);
+  if (!root && isUnityOutput(config.outputRoot)) return [...listUnityCalibrationProfiles(UNITY_CAPTURES), ...saved];
+  return saved;
 }
 
-function generationCalibrationProfile(profileId) {
-  const profile = generationCalibrationProfiles().find(item => item.id === profileId);
-  if (!profile) throw new Error('Select an available calibration profile for Splat Gen');
+function generationCalibrationProfile(profileId, root, minimumCameras = 3) {
+  const profile = generationCalibrationProfiles(root, minimumCameras).find(item => item.id === profileId);
+  if (!profile) throw new Error('Select an available saved calibration profile');
   return profile;
 }
 
@@ -1211,17 +1271,20 @@ function runSplatGeneration(value) {
   const input = resolveSplatInput(value.dynamicSession);
   const selection = generationSelection(value, input.session);
   const calibration = selection.poseSource === 'calibration' ? generationCalibrationProfile(selection.calibrationSessionId) : null;
+  if (calibration) {
+    const missing = selection.cameraIds.filter(id => !calibration.cameraIds.includes(id));
+    if (missing.length) throw new Error('Calibration is missing selected cameras: ' + missing.join(', '));
+  }
   const prefix = selection.trainingModel === '3dgs' ? 'official3dgs' : 'official4dgs';
   const repository = path.resolve(config[`${prefix}Root`] || DEFAULTS[`${prefix}Root`]);
   const python = config[`${prefix}Python`] || DEFAULTS[`${prefix}Python`];
   if (!fs.existsSync(path.join(repository, 'train.py'))) {
-    throw new Error(`Official ${selection.trainingModel.toUpperCase()} repository is unavailable. Set its path in SYSTEM CONFIG: ${repository}`);
+    throw new Error(`Official ${selection.trainingModel.toUpperCase()} repository is unavailable. Set its path in SYSTEM SETTINGS: ${repository}`);
   }
-  if (!fs.existsSync(python)) throw new Error(`Official ${selection.trainingModel.toUpperCase()} Python is unavailable. Set its path in SYSTEM CONFIG: ${python}`);
+  if (!fs.existsSync(python)) throw new Error(`Official ${selection.trainingModel.toUpperCase()} Python is unavailable. Set its path in SYSTEM SETTINGS: ${python}`);
   const now = new Date().toISOString();
   const { runId, directory, runLabel } = reserveGenerationRun(dynamic4dRoot(), selection, input.session.session, now);
-  const calibrationSummary = calibration ? path.join(directory, 'calibration-summary.json') : null;
-  if (calibration) fs.writeFileSync(calibrationSummary, JSON.stringify(calibration.summary, null, 2));
+  const calibrationSummary = calibration ? writeGenerationCalibration(calibration, directory) : null;
   const pipelineConfig = { ...selection, dynamicSession: input.sessionPath, outputDirectory: directory,
     calibrationSummary,
     training: { repositoryPath: repository, pythonExecutable: python,
@@ -1236,7 +1299,7 @@ function runSplatGeneration(value) {
   const activeJob = job;
   Object.assign(activeJob, { ...selection, runId, runLabel, session: input.session.session, phase: 'Checking training environment', progress: 2,
     workflow: [
-      { id: 'geometry', label: selection.poseSource === 'calibration' ? 'Load calibration' : 'Estimate COLMAP cameras', status: 'pending' },
+      { id: 'geometry', label: selection.poseSource === 'unity' ? 'Load rendered Unity cameras' : selection.poseSource === 'calibration' ? 'Load calibration' : 'Estimate COLMAP cameras', status: 'pending' },
       { id: 'dataset', label: 'Convert to COLMAP', status: 'pending' },
       { id: 'training', label: `Official ${selection.trainingModel.toUpperCase()} training`, status: 'pending' }
     ] });
@@ -1701,7 +1764,9 @@ function calibrationSessionById(sessionId) {
 }
 
 function calibrationState() {
-  return { sessions: calibrationSessions(), job: calibrationJob };
+  const da3Profiles = generationCalibrationProfiles(undefined, 2).map(({ id, label, cameraIds, cameraCount, summary }) =>
+    ({ id, label, cameraIds, cameraCount, coordinateFrame: summary.coordinateFrame }));
+  return { sessions: calibrationSessions(), job: calibrationJob, da3Profiles };
 }
 
 function poseCalibrationState() {
@@ -1919,7 +1984,7 @@ async function syncAutomaticColor(leaderId, timeoutMs = 8000) {
 }
 function splatFrames() {
   const root = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot, 'splats');
-  if (!root.startsWith(ROOT) || !fs.existsSync(root)) return [];
+  if (!fs.existsSync(root)) return [];
   const out = [];
   function walk(dir) {
     for (const ent of fs.readdirSync(dir, { withFileTypes:true })) {
@@ -2117,8 +2182,12 @@ function playbackFrames(requestedSession) {
   }
   if (session.startsWith('3dgs:')) {
     const run = dynamic4dRun(session.slice('3dgs:'.length));
+    if (!run.has3dgs) throw new Error(run.failure || 'This run has no validated 3DGS result');
     const report = readJsonFile(run.report3dgsPath);
-    return { session, createdAt: run.createdAt, total: 1, frames: [{
+    const camera = readJsonFile(path.join(run.directory, 'official-3dgs', 'training', 'model', 'cameras.json'))?.[0];
+    const initialization = run.staticReportPath ? readJsonFile(run.staticReportPath) : null;
+    const depth = initialization?.triangulation?.perCamera?.find(item => path.parse(item.imageName).name === camera?.img_name)?.medianDepth;
+    return { session, createdAt: run.createdAt, total: 1, previewCamera: trainingPreviewCamera(camera, depth), frames: [{
       index: 0, sourceFrameIndex: report.frameIndex, folder: 'official-3dgs', groupedLeaderNs: null,
       format:'ply', url: `/api/dynamic4d/3dgs-file.ply?run=${encodeURIComponent(run.runId)}`
     }] };
@@ -2186,27 +2255,31 @@ function latestSyncFrames(requestedSession = null) {
   let sessionName = String(requestedSession || '').trim();
   if (!sessionName) sessionName = splatInputSessions().defaultSession || '';
   if (!sessionName || path.basename(sessionName) !== sessionName) {
-    return { session:null, frames:[], message:'Select a transferred capture session.' };
+    return { session:null, frames:[], message: isUnityOutput(outputRoot) ? 'No completed Unity takes found.' : 'Select a transferred capture session.' };
   }
   const sessionDir = path.resolve(framesRoot, sessionName);
   const manifestPath = path.join(sessionDir, 'frame-manifest.json');
   if (!isWithin(framesRoot, sessionDir) || !fs.existsSync(manifestPath)) return { session:null, frames:[], message:'The selected frame manifest is unavailable.' };
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8').replace(/^\uFEFF/, ''));
   const session = path.basename(sessionDir);
+  const linked = manifest.unity?.layout === 'camera-folders';
+  if (linked && (!isUnityOutput(outputRoot) || !unityCaptureIndex.includes(manifest.unity.source, session)))
+    return { session:null, frames:[], message:'The selected Unity take is unavailable.' };
   const frames = (Array.isArray(manifest.frames) ? manifest.frames : manifest.frames ? [manifest.frames] : []).map(frame => {
     const frameDir = path.resolve(sessionDir, frame.folder);
     if (!isWithin(sessionDir, frameDir)) return null;
     const files = (Array.isArray(frame.files) ? frame.files : frame.files ? [frame.files] : []).map(file => {
       const ext = path.extname(file.file || '').toLowerCase();
       const viewable = ['.jpg','.jpeg','.png','.webp'].includes(ext);
-      const query = new URLSearchParams({ session, frame:frame.folder, file:file.file }).toString();
-      return { ...file, viewable, url:viewable ? `/api/frame-file?${query}` : null };
+      const query = linked ? new URLSearchParams({ take:manifest.unity.source, image:file.image })
+        : new URLSearchParams({ session, frame:frame.folder, file:file.file });
+      return { ...file, viewable, url:viewable ? `${linked ? '/api/unity/image' : '/api/frame-file'}?${query}` : null };
     });
     const leaders = files.filter(f => f.actualLeaderNs != null).map(f => Number(f.actualLeaderNs)).filter(Number.isFinite);
     const spreadNs = leaders.length ? Math.max(...leaders) - Math.min(...leaders) : 0;
     return { ...frame, files, spreadNs };
   }).filter(Boolean);
-  return { session, createdAt:manifest.createdAt, intervalNs:manifest.intervalNs ?? null, intervalSource:manifest.intervalSource ?? null, metrics:manifest.metrics ?? null, frames };
+  return { session, unity:manifest.unity || null, createdAt:manifest.createdAt, intervalNs:manifest.intervalNs ?? null, intervalSource:manifest.intervalSource ?? null, metrics:manifest.metrics ?? null, frames };
 }
 function serveFrameFile(url, res) {
   const outputRoot = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
@@ -2313,6 +2386,7 @@ function serveDynamic4dDynamicFile(url, res) {
 }
 function serveOfficial3dgsFile(url, res) {
   const run = dynamic4dRun(url.searchParams.get('run'));
+  if (!run.has3dgs) return json(res,422,{error:run.failure || 'This run has no validated 3DGS result'});
   const report = run.report3dgsPath ? readJsonFile(run.report3dgsPath) : null;
   const target = report?.canonicalPly ? path.resolve(report.canonicalPly) : '';
   if (!target || !isWithin(run.directory, target) || !fs.existsSync(target)) return json(res,404,{error:'Official 3DGS PLY not found'});
@@ -2347,19 +2421,51 @@ const atgs = new AtgsService({
 const server = http.createServer(async (req,res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host}`);
+    if (isUnityOutput(config.outputRoot) && ['/api/splat-inputs', '/api/sync-frames', '/api/dynamic4d', '/api/dynamic4d/run', '/api/atgs', '/api/run'].includes(url.pathname)) {
+      const issues = await unityCaptureIndex.refresh();
+      if (issues.length && url.pathname === '/api/splat-inputs') return json(res, 200, { ...splatInputSessions(url.searchParams.get('session')), issues });
+    }
     if (url.pathname === '/api/atgs' || url.pathname.startsWith('/api/atgs/')) return await atgs.handle(req, res, url, body, json);
     if (atgs.running && url.pathname === '/api/config' && req.method === 'PUT') throw new Error('Wait for AT-GS generation to finish before changing system configuration.');
     if (atgs.running && req.method === 'POST' && ['/api/run', '/api/dynamic4d/run', '/api/calibration/solve', '/api/calibration/poses', '/api/calibration/charuco/capture', '/api/calibration/charuco/auto/start'].includes(url.pathname)) throw new Error('AT-GS generation is running. Wait for it to finish or stop it in AT-GS Generate.');
-    if (url.pathname === '/api/config' && req.method === 'GET') return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))});
-    if (url.pathname === '/api/config' && req.method === 'PUT') { saveConfig(await body(req)); await startGateway(); return json(res,200,{...config,phones:config.phones.map((p,i)=>({...p,...routeFor(i)}))}); }
+    if (url.pathname === '/api/config' && req.method === 'GET') return json(res,200,dashboardConfig());
+    if (url.pathname === '/api/config' && req.method === 'PUT') {
+      const fromUnity = isUnityOutput(config.outputRoot);
+      saveConfig(await body(req));
+      if (!isUnityOutput(config.outputRoot) && process.env.SPLAT_SKIP_DEVICE_STARTUP !== '1') {
+        if (fromUnity) startGateway().catch(error => console.error('Preview gateway unavailable:', error.message));
+        else await startGateway();
+      }
+      return json(res,200,dashboardConfig());
+    }
     if (url.pathname === '/api/gateway' && req.method === 'GET') return json(res,200,await gatewayState());
     if (url.pathname === '/api/participant-preview' && req.method === 'GET') return json(res,200,participantPreviewState(await readGatewayPaths()));
+    if (url.pathname === '/api/participant-preview' && req.method === 'PUT') {
+      saveConfig({ participantPreview: await body(req) });
+      configureParticipantPreview();
+      return json(res,200,dashboardConfig());
+    }
     if (url.pathname === '/api/participant-preview/wake' && req.method === 'POST') return json(res,200,await wakeParticipantPreview());
     if (url.pathname === '/api/gateway/start' && req.method === 'POST') { await startGateway(); return json(res,200,{running:true,routes:config.phones.map((phone,index)=>({...routeFor(index),ip:phone.ip}))}); }
     if (url.pathname === '/api/gateway/stop' && req.method === 'POST') { stopGateway(); return json(res,200,{running:false}); }
     if (url.pathname === '/api/phones/relaunch' && req.method === 'POST') return json(res,200,await relaunchPhones());
     if (url.pathname === '/api/phones/camera' && req.method === 'POST') { const b=await body(req); return json(res,200,await applyCameraFacing(b.facing)); }
-    if (url.pathname === '/api/configuration-review' && req.method === 'POST') return json(res,201,await createConfigurationReview());
+    if (url.pathname === '/api/configuration-review' && req.method === 'POST') {
+      if (configurationReviewBusy) throw new Error('A configuration review is already finishing. Try again in a moment.');
+      const controller = new AbortController();
+      const cancel = () => { if (!res.writableEnded) controller.abort(new Error('Configuration review cancelled')); };
+      const timeout = setTimeout(() => controller.abort(new Error('Configuration review timed out. Check the camera network and JPEG transfer port.')), 90000);
+      configurationReviewBusy = true;
+      res.once('close', cancel);
+      try { return json(res,201,await createConfigurationReview(controller.signal)); }
+      catch (error) { if (!res.destroyed) throw error; }
+      finally {
+        clearTimeout(timeout);
+        res.removeListener('close', cancel);
+        configurationReviewBusy = false;
+      }
+      return;
+    }
     if (url.pathname === '/api/configuration-review' && req.method === 'DELETE') { const b=await body(req); return json(res,200,await deleteConfigurationReview(b.token)); }
     if (url.pathname === '/api/configuration-review/image' && req.method === 'GET') return serveConfigurationReviewImage(url,res);
     if (url.pathname === '/api/color-processing' && req.method === 'GET') return json(res,200,await colorFleetState());
@@ -2374,6 +2480,42 @@ const server = http.createServer(async (req,res) => {
     if (url.pathname === '/api/calibration/charuco/auto/stop' && req.method === 'POST') return json(res,200,stopCharucoAutoCapture());
     if (url.pathname === '/api/calibration/charuco/complete' && req.method === 'POST') return json(res,202,finishCharucoCaptureSession());
     if (url.pathname === '/api/calibration/charuco/cancel' && req.method === 'POST') return json(res,200,await cancelCharucoCaptureSession());
+    if (req.method === 'POST' && ['/api/unity/captures', '/api/unity/rig'].includes(url.pathname)) {
+      if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(res, 403, { error: 'Cross-origin Unity writes are not allowed.' });
+      if (!String(req.headers['content-type']).startsWith('application/json')) return json(res, 415, { error: 'Expected application/json.' });
+    }
+    if (url.pathname === '/api/unity/image' && req.method === 'GET') {
+      const file = isUnityOutput(config.outputRoot) && await originalUnityImage(UNITY_CAPTURES, url.searchParams.get('take'), url.searchParams.get('image'));
+      if (!file) return json(res,404,{ error:'Unity image not found' });
+      res.writeHead(200, { 'Content-Type':'image/png', 'Cache-Control':'private, max-age=300' });
+      const stream = fs.createReadStream(file);
+      stream.on('error', () => res.destroy());
+      return stream.pipe(res);
+    }
+    if (url.pathname === '/api/unity/captures') {
+      if (req.method === 'GET') return json(res, 200, { runs: await listUnityCaptures(UNITY_CAPTURES) });
+      if (req.method === 'POST') {
+        const output = path.resolve(ROOT, config.outputRoot || DEFAULTS.outputRoot);
+        return json(res, 200, await importUnityCapture(UNITY_CAPTURES, output, (await body(req)).id));
+      }
+    }
+    if (url.pathname === '/api/unity/profiles' && req.method === 'GET') {
+      const output = path.resolve(ROOT, rigOutputFolder());
+      const profiles = generationCalibrationProfiles(path.join(output, 'calibration')).map(({ id, label, cameraCount }) => ({ id, label, cameraCount }));
+      return json(res, 200, { profiles, published: publishedRig(output)?.profileId || null });
+    }
+    if (url.pathname === '/api/unity/rig') {
+      const output = path.resolve(ROOT, rigOutputFolder());
+      if (req.method === 'POST') {
+        const profile = generationCalibrationProfile((await body(req)).profileId, path.join(output, 'calibration'));
+        const rig = publishRig(output, profile);
+        return json(res, 200, { label: rig.label, cameraCount: rig.cameraCount });
+      }
+      if (req.method === 'GET') {
+        const rig = publishedRig(output);
+        return rig ? json(res, 200, rig) : json(res, 404, { error: 'Publish a profile under Calibration / Unity rig first.' });
+      }
+    }
     if (url.pathname === '/api/calibration/pipeline' && req.method === 'GET') return json(res,200,calibrationState());
     if (url.pathname === '/api/calibration/poses' && req.method === 'GET') return json(res,200,poseCalibrationState());
     if (url.pathname === '/api/calibration/poses' && req.method === 'POST') return json(res,202,runPoseCalibration(await body(req)));
@@ -2466,5 +2608,5 @@ const phoneIpDiscovery = new PhoneIpDiscovery({
   }
 });
 server.listen(PORT, '127.0.0.1', () => console.log(`SPLAT//CONTROL running at http://127.0.0.1:${PORT}`));
-if (process.env.SPLAT_SKIP_DEVICE_STARTUP !== '1') phoneIpDiscovery.refresh().then(() => startGateway()).catch(e => console.error(`Preview gateway unavailable: ${e.message}`));
+if (process.env.SPLAT_SKIP_DEVICE_STARTUP !== '1' && !isUnityOutput(config.outputRoot)) phoneIpDiscovery.refresh().then(() => startGateway()).catch(e => console.error(`Preview gateway unavailable: ${e.message}`));
 process.on('exit', () => { clearCharucoAutoTimer(); stopCudaRenderer(); stopGateway(); });

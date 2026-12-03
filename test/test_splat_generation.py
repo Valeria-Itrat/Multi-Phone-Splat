@@ -10,10 +10,49 @@ import numpy as np
 from dynamic4d.io import Camera, CaptureSession, FrameGroup, write_json
 from dynamic4d.colmap_export import export_official_4dgs_dataset, _write_point_cloud_ply
 from dynamic4d.colmap_triangulation import reuse_colmap_initialization
-from dynamic4d.splat_generation import estimate_colmap_cameras, generate_splat, select_training_session, train_official_3dgs
+from dynamic4d.full_scene import _write_sampled_ply
+from dynamic4d.splat_generation import assess_3dgs_result, estimate_colmap_cameras, generate_splat, load_unity_cameras, select_training_session, train_official_3dgs
 
 
 class SplatGenerationTests(unittest.TestCase):
+    def test_native_unity_session_loads_original_camera_images(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            session = workspace / "frames" / "unity-example"
+            image = workspace / "lab" / "take" / "Cam_01" / "frame_000000.png"
+            image.parent.mkdir(parents=True)
+            self.assertTrue(cv2.imwrite(str(image), np.zeros((12, 16, 3), np.uint8)))
+            view = dict(cameraId="cam-1", file="cam-1.png", image="Cam_01/frame_000000.png")
+            manifest = dict(unity=dict(source="lab/take", layout="camera-folders"),
+                            frames=[dict(sequenceIndex=0, folder="frame-000000", files=[view])])
+            write_json(session / "frame-manifest.json", manifest)
+            loaded = CaptureSession.load(session)
+            self.assertEqual(loaded.frames[0].images["cam-1"], image.resolve())
+            self.assertEqual(cv2.imread(str(loaded.frames[0].images["cam-1"])).shape, (12, 16, 3))
+            view["image"] = "../Cam_01/frame_000000.png"
+            write_json(session / "frame-manifest.json", manifest)
+            with self.assertRaisesRegex(ValueError, "Invalid Unity image path"):
+                CaptureSession.load(session)
+
+    def test_unity_pose_axes_off_axis_projection_and_moving_frame_selection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            pose = dict(camera="Cam_03", px=2, py=3, pz=4, qx=0, qy=2**-.5, qz=0, qw=2**-.5,
+                        pinhole=True, fx=800, fy=820, cx=497, cy=335)
+            meta = dict(width=1000, height=700, frames=[dict(frame=0, poses=[pose]), dict(frame=1, poses=[{**pose, "px": 3}])])
+            write_json(root / "unity-frames.json", meta)
+            groups = tuple(FrameGroup(i, i*1000000, 0, {}, {}) for i in range(2))
+            one = CaptureSession(root, groups[1:], ("cam-3",))
+            camera = load_unity_cameras(one)["cam-3"]
+            np.testing.assert_allclose(camera.center_world, [3, -3, 4], atol=1e-8)
+            # Point in front of the yawed camera, above and to its right.
+            optical = (camera.world_to_camera @ [5, -4, 3, 1])[:3]
+            np.testing.assert_allclose(camera.matrix @ optical / optical[2], [897, -75, 1], atol=1e-8)
+            self.assertEqual(camera.image_size, (1000, 700))
+            np.testing.assert_array_equal(camera.distortion, np.zeros(5))
+            with self.assertRaisesRegex(ValueError, "moves"):
+                load_unity_cameras(CaptureSession(root, groups, ("cam-3",)))
+
     def session(self, root):
         frames = []
         for index in (7, 8, 9):
@@ -197,6 +236,34 @@ class SplatGenerationTests(unittest.TestCase):
             self.assertTrue((root / 'colmap/sparse/0/points3D.ply').is_file())
             points = (root / 'colmap/sparse/0/points3D.txt').read_text().splitlines()[1:]
             self.assertTrue(all(len(line.split()) == 8 for line in points))
+
+            # Identical projections, tracks and angles can still be completely
+            # invisible to the official rasterizer when the scene collapses.
+            tiny = root / 'tiny'
+            tiny.mkdir()
+            tiny_images = image_lines.copy()
+            for index in range(0, len(tiny_images), 2):
+                fields = tiny_images[index].split()
+                fields[5:8] = [str(float(value) * 1e-4) for value in fields[5:8]]
+                tiny_images[index] = ' '.join(fields)
+            tiny_points = []
+            for line in point_lines:
+                fields = line.split()
+                fields[1:4] = [str(float(value) * 1e-4) for value in fields[1:4]]
+                tiny_points.append(' '.join(fields))
+            for name, lines in [('cameras', camera_lines), ('images', tiny_images), ('points3D', tiny_points)]:
+                (tiny / f'{name}.txt').write_text('\n'.join(lines) + '\n')
+            tiny_cameras = {}
+            for cid, camera in cameras.items():
+                pose = camera.world_to_camera.copy()
+                pose[:3, 3] *= 1e-4
+                tiny_cameras[cid] = Camera(cid, camera.image_size, camera.matrix, camera.distortion, pose)
+            rejected = reuse_colmap_initialization(tiny, root / 'tiny-colmap', root / 'tiny-dataset', 7, 20, tiny_cameras)
+            self.assertFalse(rejected['quality']['trainingRecommended'])
+            self.assertLess(rejected['reprojectionErrorPx']['maximum'], 1e-10)
+            failures = [check['id'] for check in rejected['quality']['checks'] if check['status'] != 'pass']
+            self.assertEqual(failures, ['renderable-camera-coverage'])
+            self.assertFalse((root / 'tiny-dataset/init_pt_cld.npz').exists())
             cameras['cam-1'].world_to_camera[0, 3] += 0.1
             with self.assertRaisesRegex(ValueError, 'pose does not match'):
                 reuse_colmap_initialization(model, root / 'other', root, 7, 20, cameras)
@@ -235,8 +302,8 @@ class SplatGenerationTests(unittest.TestCase):
             root = Path(directory)
             final = root / 'training/model/point_cloud/iteration_30000/point_cloud.ply'
             final.parent.mkdir(parents=True)
-            final.write_bytes(b'ply')
-            process = MagicMock(stdout=iter(['Training progress: 100%\n']))
+            self.gaussian_ply(final)
+            process = MagicMock(stdout=iter(['Training progress: 100%\n', '[ITER 30000] Evaluating train: L1 0.02 PSNR 32.1\n']))
             process.wait.return_value = 0
             popen.return_value = process
             result = train_official_3dgs({'colmapRoot': str(root / 'colmap'), 'canonicalFrameIndex': 8}, root / 'training',
@@ -247,6 +314,46 @@ class SplatGenerationTests(unittest.TestCase):
             self.assertEqual(result['frameIndex'], 8)
             self.assertEqual(result['canonicalPly'], str(final.resolve()))
             self.assertTrue((root / 'training/3dgs-report.json').is_file())
+            self.assertTrue(result['quality']['checksPassed'])
+
+    def gaussian_ply(self, path, *, count=8, opacity=0.7):
+        cloud = {'means': np.tile([0., 0., 2.], (count, 1)), 'scales': np.full((count, 3), -3.),
+                 'quats': np.tile([1., 0., 0., 0.], (count, 1)), 'sh0': np.zeros((count, 1, 3)),
+                 'opacities': np.full(count, np.log(opacity / (1 - opacity)))}
+        _write_sampled_ply(path, cloud)
+
+    def test_result_quality_rejects_empty_nonfinite_and_truncated_scenes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ply, log = root / 'scene.ply', root / 'training.log'
+            log.write_text('[ITER 30000] Evaluating train: L1 0.02 PSNR 32.1\n')
+            for count, opacity in [(0, 0.7), (8, float('nan')), (8, 0.01)]:
+                with self.subTest(count=count, opacity=opacity):
+                    self.gaussian_ply(ply, count=count, opacity=opacity)
+                    self.assertFalse(assess_3dgs_result(ply, log, 30000)['checksPassed'])
+            ply.write_bytes(b'ply\nformat binary_little_endian 1.0\n')
+            self.assertFalse(assess_3dgs_result(ply, log, 30000)['checksPassed'])
+            self.gaussian_ply(ply)
+            for evaluation in ['', '[ITER 30000] Evaluating train: L1 nan PSNR nan\n',
+                               '[ITER 30000] Evaluating train: L1 0.6 PSNR 3.84\n']:
+                log.write_text(evaluation)
+                self.assertFalse(assess_3dgs_result(ply, log, 30000)['checksPassed'])
+
+    @patch('dynamic4d.splat_generation.subprocess.Popen')
+    def test_successful_process_with_unlearned_scene_is_not_marked_complete(self, popen):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.gaussian_ply(root / 'model/point_cloud/iteration_30000/point_cloud.ply', opacity=0.01)
+            process = MagicMock(stdout=iter(['[ITER 30000] Evaluating train: L1 0.61 PSNR 3.84\n']))
+            process.wait.return_value = 0
+            popen.return_value = process
+            with self.assertRaisesRegex(RuntimeError, '3DGS result rejected'):
+                train_official_3dgs({'colmapRoot': 'dataset', 'canonicalFrameIndex': 0}, root,
+                                   {'repositoryPath': str(root), 'pythonExecutable': 'python'})
+            self.assertFalse((root / '3dgs-report.json').exists())
+            quality = json.loads((root / 'training-quality.json').read_text())
+            self.assertEqual(quality['status'], 'rejected')
+            self.assertEqual(quality['metrics']['visibleGaussianCount'], 0)
 
 
 if __name__ == '__main__':

@@ -72,6 +72,8 @@ param(
 
     [switch]$UseSequentialDa3,
 
+    [switch]$OverwriteDa3,
+
     [string]$CalibrationSummary = "",
 
     [string]$Da3CameraIds = "",
@@ -584,7 +586,15 @@ if ($null -ne $groupedFramesDir) {
     $activeSplatDir = Join-Path $splatDir $sessionName
 }
 
-if (-not $SkipImagePrep) {
+$isUnitySession = $false
+if ($groupedFramesDir -and (Test-Path -LiteralPath (Join-Path $groupedFramesDir "frame-manifest.json"))) {
+    $inputManifest = Get-Content -LiteralPath (Join-Path $groupedFramesDir "frame-manifest.json") -Encoding UTF8 -Raw | ConvertFrom-Json
+    $isUnitySession = (Get-OptionalValue -Object $inputManifest -Name "source") -eq "unity"
+}
+if (-not $SkipImagePrep -and $isUnitySession) {
+    & node (Join-Path $PSScriptRoot "prepare_unity_da3.js") $groupedFramesDir $activeImageDir $FrameFolder
+    if ($LASTEXITCODE -ne 0) { throw "Could not prepare Unity images for DA3." }
+} elseif (-not $SkipImagePrep) {
     if ($null -eq $groupedFramesDir) { throw "No grouped capture session is available. Transfer files before computing splats." }
     $frameSourceDir = $groupedFramesDir
     if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) {
@@ -602,7 +612,7 @@ if (-not $SkipImagePrep) {
 }
 
 if (-not $SkipDa3) {
-    $frameImageDirs = @(Get-ChildItem -LiteralPath $activeImageDir -Directory -Filter "frame-*" | Sort-Object Name)
+    $frameImageDirs = @(Get-ChildItem -LiteralPath $activeImageDir -Directory | Where-Object { $_.Name -match '^frame[-_]' } | Sort-Object Name)
     if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) {
         $frameImageDirs = @($frameImageDirs | Where-Object { $_.Name -eq $FrameFolder })
     }
@@ -623,6 +633,7 @@ if (-not $SkipDa3) {
             "--preview-fps", "30"
         )
         if (-not [string]::IsNullOrWhiteSpace($FrameFolder)) { $da3Args += @("--frame-folder", $FrameFolder) }
+        if ($OverwriteDa3) { $da3Args += "--overwrite-existing" }
         if (-not [string]::IsNullOrWhiteSpace($CalibrationSummary)) {
             $calibrationPath = (Resolve-Path -LiteralPath $CalibrationSummary).Path
             $da3Args += @("--calibration-summary", $calibrationPath)

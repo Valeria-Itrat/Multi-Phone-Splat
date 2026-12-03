@@ -5,10 +5,42 @@ const path = require('node:path');
 const vm = require('node:vm');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { generationSelection, reserveGenerationRun } = require('../lib/splat-generation');
+const { generationSelection, reserveGenerationRun, trainingPreviewCamera } = require('../lib/splat-generation');
+const { writeGenerationCalibration } = require('../lib/unity-calibration-profiles');
 
 const cameraIds = ['cam-1', 'cam-2', 'cam-3', 'cam-10'];
 const session = { cameraIds, frames: [{ index: 7, cameraIds }, { index: 8, cameraIds }] };
+
+test('3DGS preview starts at a captured camera and looks forward at the scene depth', () => {
+  const camera = { position: [1, 2, 3], rotation: [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], width: 640, height: 360, fx: 450, fy: 460 };
+  const preview = trainingPreviewCamera(camera, 2.5);
+  assert.deepEqual(preview.position, [1, 2, 3]);
+  assert.deepEqual(preview.target, [3.5, 2, 3]);
+  assert.ok(preview.horizontalFov > preview.verticalFov);
+  assert.deepEqual(trainingPreviewCamera(camera, null).target, [2, 2, 3]);
+  for (const invalid of [null, {}, { ...camera, fx: 0 }, { ...camera, position: [NaN, 0, 1] }, { ...camera, rotation: [] }]) {
+    assert.equal(trainingPreviewCamera(invalid), null);
+  }
+});
+
+test('review does not offer a failed or rejected 3DGS run as a trained scene', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'splat-review-quality-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const context = vm.createContext({ fs, path, dynamic4dRoot: () => root,
+    isWithin: (parent, child) => !path.relative(parent, child).startsWith('..'),
+    readJsonFile: file => JSON.parse(fs.readFileSync(file, 'utf8')) });
+  vm.runInContext(source.slice(source.indexOf('function dynamic4dRuns()'), source.indexOf('function dynamic4dRun(runId)')), context);
+  for (const [id, state, reportState] of [['good', 'complete', 'complete'], ['failed', 'failed', 'complete'], ['rejected', 'complete', 'rejected'], ['missing', 'failed', null]]) {
+    const dir = path.join(root, id), training = path.join(dir, 'official-3dgs/training');
+    fs.mkdirSync(training, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify({ status: state, runId: id }));
+    if (reportState) fs.writeFileSync(path.join(training, '3dgs-report.json'), JSON.stringify({ status: reportState }));
+  }
+  const runs = vm.runInContext('dynamic4dRuns()', context);
+  assert.deepEqual(Array.from(runs.filter(run => run.has3dgs), run => run.runId), ['good']);
+  assert.equal(runs.length, 4);
+});
 
 test('repeat training reserves separate folders even when time and random IDs collide', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'splat-runs-'));
@@ -101,7 +133,12 @@ test('model and geometry controls conditionally show frame and profile without b
   run('updateDynamic4dRunActions()');
   assert.equal(el('splatCalibrationField').hidden, false);
   assert.equal(el('trainDynamic4d').disabled, true);
+  run('dynamic4dData.calibrationProfiles = [{ id: "profile", cameraIds: ["cam-1", "cam-2", "cam-3"] }]');
   el('dynamic4dCalibration').value = 'profile';
+  run('updateDynamic4dRunActions()');
+  assert.equal(el('trainDynamic4d').disabled, true);
+  assert.match(el('splatGenerationStatus').textContent, /missing cam-10/);
+  run('dynamic4dData.calibrationProfiles[0].cameraIds.push("cam-10")');
   el('splatTrainingModel').value = '4dgs';
   run('updateDynamic4dRunActions()');
   assert.equal(el('splatTrainingFrameField').hidden, true);
@@ -221,7 +258,8 @@ test('COLMAP bypasses calibration lookup while a chosen profile gets resolved pa
       path, generationSelection, reserveGenerationRun, ROOT: path.resolve(__dirname, '..'), CALIBRATION_PYTHON: 'utility-python', DYNAMIC4D_SCRIPT: 'pipeline.py',
       config: { official3dgsRoot: 'official-repo', official3dgsPython: 'official-python' }, DEFAULTS: {},
       resolveSplatInput: () => ({ session: { ...session, session: 'dataset' }, sessionPath: 'dataset-dir' }),
-      generationCalibrationProfile: () => { lookups++; return { summary: { outputs: { intrinsics: 'resolved-intrinsics', extrinsics: 'resolved-extrinsics' } } }; },
+      writeGenerationCalibration,
+      generationCalibrationProfile: () => { lookups++; return { cameraIds, summary: { outputs: { intrinsics: 'resolved-intrinsics', extrinsics: 'resolved-extrinsics' } } }; },
       dynamic4dRoot: () => root, createJob: () => ({}), addLog() {}, spawn: () => child,
       captureService: { running: false }, calibrationJob: { state: 'idle' }
     });
@@ -241,6 +279,6 @@ test('COLMAP bypasses calibration lookup while a chosen profile gets resolved pa
     assert.equal(manifest.downscale, 3);
     assert.ok(manifest.runLabel);
     if (poseSource === 'colmap') assert.equal(config.calibrationSummary, null);
-    else assert.equal(writes.get(config.calibrationSummary).outputs.intrinsics, 'resolved-intrinsics');
+    else assert.equal(JSON.parse(fs.readFileSync(config.calibrationSummary)).outputs.intrinsics, 'resolved-intrinsics');
   }
 });

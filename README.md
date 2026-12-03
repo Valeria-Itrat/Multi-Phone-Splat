@@ -19,11 +19,12 @@ On Windows, install **Git**, **Node.js 20+**, and **Python 3.11+**:
 git clone https://github.com/Valeria-Itrat/Multi-Phone-Splat.git
 cd Multi-Phone-Splat
 npm ci
-npm start
+.\scripts\start-dashboard.ps1 -InstallShortcut
 ```
 
-Open **http://127.0.0.1:4173** and configure device addresses and local paths in
-**System Config**. CameraScope is required on the phones and PC for capture.
+Double-click **Synced Splat Control** on the Windows desktop to open the dashboard.
+You can also run `npm start` and open **http://127.0.0.1:4173**. Configure device addresses and local paths in
+**System Settings**. CameraScope is required on the phones and PC for capture.
 Calibration needs its Python environment; reconstruction needs the selected
 upstream implementation, model weights where applicable, and a compatible
 NVIDIA/CUDA runtime. Follow the [setup guide](docs/setup-and-usage.md) before
