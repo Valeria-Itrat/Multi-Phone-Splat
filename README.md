@@ -1,7 +1,11 @@
 # Multi-Phone Splat
 
-A local dashboard for synchronized multi-phone capture, camera calibration, and
-3D/4D Gaussian splat reconstruction, developed at Rice University's EXP Lab.
+Multi-Phone Splat is a local platform for synchronizing Android camera arrays,
+calibrating camera rigs, capturing multi-view sequences, and reconstructing
+3D/4D Gaussian splats at Rice University's EXP Lab.
+
+See the [User Guide](https://app.notion.com/p/User-Guide-3f01981a601d808b84a2cf49259c5572)
+for setup and platform instructions.
 
 ## Workflow
 
